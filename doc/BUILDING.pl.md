@@ -112,13 +112,13 @@ Jego testy funkcjonalne opisuje [dokumentacja ECU](../src/ECU/guides/BENCH.pl.md
 Zmiana montażu lub wariantu zmienia ścieżkę plików wynikowych; przed wyborem
 obrazu do wgrania sprawdź ją przez `config-dump`.
 
-Fiesta_clock wybiera RTC w `src/Fiesta_clock/hal_project_config.h`:
-domyślny jest `RTC_pcf8563`; `RTC_ds3231` wybiera DS3231 pod jego stałym
-adresem I²C 0x68, na magistrali RTC montażu. Wybierz tylko jeden.
-Wariant `DS3231` definiuje `RTC_ds3231` bez edycji nagłówka:
+Domyślny build Fiesta_clock obsługuje DS3231 z nowej płytki. Układ ma
+stały adres I²C 0x68 na magistrali RTC montażu. Dla starszej płytki
+z PCF8563 wybierz wariant `PCF8563`, który definiuje `RTC_pcf8563` bez
+edycji `src/Fiesta_clock/hal_project_config.h`.
 
 ```bash
-src/JaszczurHAL/vscode/entry/jh-vscode build --project src/Fiesta_clock --variant DS3231
+src/JaszczurHAL/vscode/entry/jh-vscode build --project src/Fiesta_clock --variant PCF8563
 ```
 
 Oba korzystają z tej samej synchronizacji UTC i lokalnego czasu na ekranie.

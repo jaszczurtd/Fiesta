@@ -110,13 +110,13 @@ The [ECU guide](../src/ECU/guides/BENCH.md#bench-image-and-hardware) describes i
 functional tests. Changing assembly or variant changes the artifact path;
 use `config-dump` to confirm the file before selecting it for upload.
 
-Fiesta_clock selects its RTC in `src/Fiesta_clock/hal_project_config.h`:
-`RTC_pcf8563` is the default; `RTC_ds3231` selects the DS3231 at its fixed
-I²C address, 0x68, on the assembly's RTC bus. Select only one. The `DS3231`
-build variant defines `RTC_ds3231` without editing the header:
+Fiesta_clock builds for the new board's DS3231 by default. It uses the
+chip's fixed I²C address, 0x68, on the assembly's RTC bus. For an older
+board with a PCF8563, use the `PCF8563` variant. It selects `RTC_pcf8563`
+without editing `src/Fiesta_clock/hal_project_config.h`.
 
 ```bash
-src/JaszczurHAL/vscode/entry/jh-vscode build --project src/Fiesta_clock --variant DS3231
+src/JaszczurHAL/vscode/entry/jh-vscode build --project src/Fiesta_clock --variant PCF8563
 ```
 
 Both use the same UTC synchronization and local display time. DS3231 has no
