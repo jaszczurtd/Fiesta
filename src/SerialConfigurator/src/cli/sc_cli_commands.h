@@ -87,6 +87,20 @@ int sc_cli_command_test_run(int argc, char *argv[]);
 int sc_cli_command_test_stop(int argc, char *argv[]);
 int sc_cli_command_test_skip(int argc, char *argv[]);
 
+/*
+ * VP37 start-up calibration of the ECU (SC_VP37_CAL_* commands).
+ * vp37-cal-status only reads. vp37-cal-clear deletes the saved reference;
+ * vp37-cal-run calibrates again now and waits until the ECU reports how it
+ * ended. Both authenticate first and need the engine at rest.
+ * Exit codes:
+ *   5 - status read failed or the firmware has no such commands,
+ *   6 - the ECU refused the request, the forced run gave up, or it did not
+ *       settle within SC_VP37_CAL_WAIT_TIMEOUT_MS.
+ */
+int sc_cli_command_vp37_cal_status(int argc, char *argv[]);
+int sc_cli_command_vp37_cal_clear(int argc, char *argv[]);
+int sc_cli_command_vp37_cal_run(int argc, char *argv[]);
+
 /**
  * @brief Send SC_BYE to every module the last detection found, so the
  *        modules unmute their debug logs; warnings go to stderr. Call once

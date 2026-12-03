@@ -17,6 +17,8 @@ void sc_mock_ecu_reset(void) {
   s_ecu.cyclic_passes = 4;
   s_ecu.step_ms = 2000;
   s_ecu.status_reply = "SC_OK TEST_STATUS state=idle runs=0";
+  s_ecu.vp37_compiled = true;
+  s_ecu.vp37_status_reply = MOCK_VP37_READY;
 }
 
 static bool mock_list(void *ctx, ScTransportCandidateList *list, char *err,
@@ -99,14 +101,68 @@ static bool take_request(char *response, size_t size) {
   return true;
 }
 
+/** @brief The SC_VP37_CAL_* commands; false when @p command is another one
+ *         or the read fails on the transport (@p handled tells which). */
+static bool vp37_command(const char *command, char *response, size_t size,
+                         char *err, size_t err_size, bool *handled) {
+  *handled = true;
+  if (strcmp(command, SC_CMD_VP37_CAL_STATUS) == 0) {
+    s_ecu.vp37_status_reads++;
+    if (s_ecu.vp37_silent_polls != 0u) {
+      s_ecu.vp37_silent_polls--;
+      (void)snprintf(err, err_size, "timeout waiting for the reply");
+      return false;
+    }
+    if (s_ecu.vp37_calibrating_polls != 0u) {
+      s_ecu.vp37_calibrating_polls--;
+      reply(response, size, MOCK_VP37_CALIBRATING);
+    } else {
+      reply(response, size, s_ecu.vp37_status_reply);
+    }
+  } else if (strcmp(command, SC_CMD_VP37_CAL_CLEAR) == 0) {
+    if (!gate(response, size)) {
+      return true;
+    }
+    if (s_ecu.engine_running) {
+      reply(response, size, SC_REPLY_NOT_READY_ENGINE_RUNNING);
+    } else if (s_ecu.vp37_storage_fails) {
+      reply(response, size, SC_REPLY_NOT_READY_STORAGE_FAILED);
+    } else {
+      s_ecu.vp37_clears++;
+      reply(response, size, SC_REPLY_VP37_CAL_CLEAR);
+    }
+  } else if (strcmp(command, SC_CMD_VP37_CAL_RUN) == 0) {
+    if (!gate(response, size)) {
+      return true;
+    }
+    if (s_ecu.engine_running) {
+      reply(response, size, SC_REPLY_NOT_READY_ENGINE_RUNNING);
+    } else if (s_ecu.vp37_busy) {
+      reply(response, size, SC_REPLY_NOT_READY_BUSY);
+    } else {
+      s_ecu.vp37_runs++;
+      reply(response, size, SC_REPLY_VP37_CAL_RUN);
+    }
+  } else {
+    *handled = false;
+  }
+  return true;
+}
+
 static bool mock_command(void *ctx, const char *path, const char *command,
                          char *response, size_t size, char *err,
                          size_t err_size) {
   (void)ctx;
   (void)path;
-  (void)err;
-  (void)err_size;
   s_ecu.sent++;
+  if (!s_ecu.clocks && s_ecu.vp37_compiled) {
+    bool handled = false;
+    const bool ok =
+        vp37_command(command, response, size, err, err_size, &handled);
+    if (handled) {
+      return ok;
+    }
+  }
   if (strcmp(command, SC_CMD_GET_META) == 0) {
     (void)snprintf(response, size,
                    "SC_OK META module=%s proto=1 session=7 fw=v1 build=b1 "

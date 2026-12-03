@@ -7,10 +7,67 @@
 
 #include "hardwareConfig.h"
 
+#include <hal/storage/hal_eeprom.h>
+#include <hal/storage/hal_kv.h>
 #include <utils/multicoreWatchdog.h>
 
 static hal_pwm_freq_channel_t s_quantityChannel;
 static hal_pwm_freq_channel_t s_timingChannel;
+
+static hal_status_t vp37BenchOpenCalibrationStore(void) {
+  hal_status_t status =
+      hal_eeprom_init(HAL_EEPROM_FLASH, HAL_RP_FLASH_EEPROM_SIZE, 0);
+  if (status == HAL_OK) {
+    status = hal_kv_init_ex(0U, HAL_RP_FLASH_EEPROM_SIZE);
+  }
+  if (status == HAL_OK) {
+    status = hal_kv_set_read_through(true);
+  }
+  return status;
+}
+
+static hal_status_t
+vp37BenchSaveCalibration(const VP37CalibrationReference *reference) {
+  const hal_status_t status = hal_kv_prepare_ex();
+  return status == HAL_OK ? VP37_saveCalibrationToKv(reference) : status;
+}
+
+static bool vp37BenchSweepAllowed(void) {
+  // This board operates the pump on a stationary fixture.
+  return true;
+}
+
+static hal_status_t vp37BenchLoadNothing(VP37CalibrationReference *reference) {
+  (void)reference;
+  return HAL_ENOENT;
+}
+
+/* Whether the last start was forced, and whether the demand still waits for
+ * the pot to come back to rest. Core 1 writes both; the held flag is read by
+ * core 0 for the display, one word through relaxed atomics. */
+static bool s_calibrationForced = false;
+static uint32_t s_demandHeldWord = 0U;
+
+#ifdef UNIT_TEST
+static VP37BenchInitFn s_initForTest = NULL;
+
+void vp37BenchSetInitForTest(VP37BenchInitFn init) { s_initForTest = init; }
+#endif
+
+static VP37InitStatus vp37BenchInit(VP37Pump *pump,
+                                    const VP37CalibrationStorage *storage) {
+#ifdef UNIT_TEST
+  if (s_initForTest != NULL) {
+    return s_initForTest(pump, storage);
+  }
+#endif
+  return VP37_initWithCalibration(pump, storage);
+}
+
+static int32_t vp37BenchPotRaw(void) {
+  return hal_constrain(hal_adc_read(JH_HW_NODE_VP37_SCAN_AUX_PIN_IN), 0,
+                       VP37_BENCH_POT_RAW_MAX);
+}
 
 /** @brief The command as the power stage takes it: active low, like valToPWM
  * writes it on the ECU. */
@@ -54,6 +111,19 @@ static const VP37Callbacks k_vp37BenchCallbacks = {
 const VP37Callbacks *vp37BenchCallbacks(void) { return &k_vp37BenchCallbacks; }
 
 VP37InitStatus vp37BenchAdapterStart(VP37Pump *pump) {
+  static const VP37CalibrationStorage storage = {
+      .load = VP37_loadCalibrationFromKv,
+      .save = vp37BenchSaveCalibration,
+      .allowed = vp37BenchSweepAllowed,
+  };
+  /* A forced start measures the stroke again: it reads no reference, so the
+   * full sweeps run, and saves the new one as soon as two of them agree. A
+   * run that fails before that leaves the old reference in flash. */
+  static const VP37CalibrationStorage forcedStorage = {
+      .load = vp37BenchLoadNothing,
+      .save = vp37BenchSaveCalibration,
+      .allowed = vp37BenchSweepAllowed,
+  };
   VP37InitStatus status = VP37_INIT_OUTPUT_UNAVAILABLE;
 
   if (VP37_isReady(pump)) {
@@ -80,6 +150,13 @@ VP37InitStatus vp37BenchAdapterStart(VP37Pump *pump) {
                           VP37_TIMING_PWM_FREQUENCY_HZ, VP37_PWM_RESOLUTION);
 
   if ((s_quantityChannel != NULL) && (s_timingChannel != NULL)) {
+    vp37BenchWriteQuantity(0);
+    vp37BenchWriteTiming(0);
+    const hal_status_t storageStatus = vp37BenchOpenCalibrationStore();
+    if (storageStatus != HAL_OK) {
+      derr("VP37 bench calibration storage: %s",
+           hal_status_to_string(storageStatus));
+    }
     // The scan belongs to this core, like on the ECU: its completion
     // interrupt must run where the blocks are consumed.
     const hal_status_t scanStatus = VP37_currentScanStart();
@@ -88,7 +165,15 @@ VP37InitStatus vp37BenchAdapterStart(VP37Pump *pump) {
            hal_status_to_string(scanStatus));
     }
     (void)VP37_setCallbacks(pump, &k_vp37BenchCallbacks);
-    status = VP37_init(pump);
+    s_calibrationForced = vp37BenchPotRaw() >= VP37_BENCH_POT_FORCE_CAL_RAW;
+    if (s_calibrationForced) {
+      deb("VP37 bench: pot at the top, the stored reference is ignored and "
+          "the stroke measured again");
+    }
+    HAL_ATOMIC_STORE(&s_demandHeldWord, s_calibrationForced ? 1U : 0U,
+                     HAL_ATOMIC_RELAXED);
+    status =
+        vp37BenchInit(pump, s_calibrationForced ? &forcedStorage : &storage);
   } else {
     derr("VP37 bench drive outputs are not initialized");
   }
@@ -102,10 +187,27 @@ hal_pwm_freq_channel_t vp37BenchQuantityChannel(void) {
 hal_pwm_freq_channel_t vp37BenchTimingChannel(void) { return s_timingChannel; }
 #endif
 
-float vp37BenchDemandPercent(void) {
-  const int raw = hal_adc_read(JH_HW_NODE_VP37_SCAN_AUX_PIN_IN);
-  const float span = 4095.0f;
-  float percent = ((float)raw * 100.0f) / span;
-  percent = hal_constrain(percent, 0.0f, 100.0f);
-  return percent;
+uint16_t vp37BenchDemandNormalized(uint16_t limit) {
+  const uint32_t pot = (uint32_t)vp37BenchPotRaw();
+  const uint32_t span = (uint32_t)VP37_BENCH_POT_RAW_MAX;
+  return (uint16_t)(((pot * (uint32_t)limit) + (span / 2U)) / span);
+}
+
+bool vp37BenchCalibrationForced(void) { return s_calibrationForced; }
+
+bool vp37BenchDemandHeld(void) {
+  return HAL_ATOMIC_LOAD(&s_demandHeldWord, HAL_ATOMIC_RELAXED) != 0U;
+}
+
+uint16_t vp37BenchDemandCommand(uint16_t limit) {
+  bool held = vp37BenchDemandHeld();
+  if (held && (vp37BenchPotRaw() <= VP37_BENCH_POT_REST_RAW)) {
+    HAL_ATOMIC_STORE(&s_demandHeldWord, 0U, HAL_ATOMIC_RELAXED);
+    held = false;
+  }
+  uint16_t command = 0U;
+  if (!held) {
+    command = vp37BenchDemandNormalized(limit);
+  }
+  return command;
 }

@@ -17,9 +17,10 @@
  *   if temp < 45: time = (int)(60 * (45 - temp) / 45)
  *   else:         time = 0
  *
- * process() decrements glowPlugsTime once per second tick and calls
- * enableGlowPlugs(false) when glowPlugsTime-- hits 0 (post-decrement check).
- * This means it takes MAX_GLOW_PLUGS_TIME + 1 ticks to fully disable.
+ * process() decrements glowPlugsTime once for every second elapsed since its
+ * previous pass and calls enableGlowPlugs(false) when glowPlugsTime-- hits 0
+ * (post-decrement check). This means it takes MAX_GLOW_PLUGS_TIME + 1 seconds
+ * to fully disable.
  */
 
 static glowPlugs gp;
@@ -100,6 +101,54 @@ void test_glow_process_does_not_decrement_in_same_second(void) {
   glowPlugs_process(&gp);
   TEST_ASSERT_EQUAL_INT32(before - 1, afterFirstTick);
   TEST_ASSERT_EQUAL_INT32(afterFirstTick, gp.glowPlugsTime);
+}
+
+void test_glow_process_counts_seconds_a_long_pass_hid(void) {
+  /* At 0 C: glowPlugsTime = 60 and the lamp time is 5. A pass that keeps
+   * the core busy for several seconds (the VP37 start-up calibration) must
+   * not stretch the heating: every elapsed second counts. */
+  glowPlugs_initGlowPlugsTime(&gp, 0.0f);
+  const int32_t heating = gp.glowPlugsTime;
+  const int32_t lamp = gp.glowPlugsLampTime;
+  TEST_ASSERT_GREATER_THAN_INT32(4, lamp);
+
+  hal_mock_set_millis(4400);
+  glowPlugs_process(&gp);
+  TEST_ASSERT_EQUAL_INT32(heating - 4, gp.glowPlugsTime);
+  TEST_ASSERT_EQUAL_INT32(lamp - 4, gp.glowPlugsLampTime);
+
+  /* hal_get_seconds() rounds: 4400 and 4499 ms are the same second. */
+  hal_mock_set_millis(4499);
+  glowPlugs_process(&gp);
+  TEST_ASSERT_EQUAL_INT32(heating - 4, gp.glowPlugsTime);
+
+  /* One stall longer than all that is left ends both, as the same number of
+   * one-second passes would. */
+  hal_mock_set_millis((uint32_t)(4000 + (heating + 10) * 1000));
+  glowPlugs_process(&gp);
+  TEST_ASSERT_FALSE(glowPlugs_isGlowPlugsHeating(&gp));
+  TEST_ASSERT_EQUAL_INT32(-1, gp.glowPlugsTime);
+  TEST_ASSERT_LESS_THAN_INT32(0, gp.glowPlugsLampTime);
+}
+
+void test_glow_afterglow_counts_from_its_own_start(void) {
+  /* A warm start leaves no preglow; the afterglow that a cold run later
+   * starts gets its full time even though the countdown last ran long ago. */
+  glowPlugs_initGlowPlugsTime(&gp, 50.0f);
+  hal_mock_set_millis(1000);
+  glowPlugs_process(&gp);
+  TEST_ASSERT_EQUAL_INT32(-1, gp.glowPlugsTime);
+
+  setGlobalValue(F_COOLANT_TEMP, 0.0f);
+  setGlobalValue(F_RPM, (float)(RPM_MIN + 10));
+  hal_mock_set_millis(30000);
+  glowPlugs_process(&gp);
+  TEST_ASSERT_TRUE(glowPlugs_isGlowPlugsHeating(&gp));
+  TEST_ASSERT_EQUAL_INT32(MAX_GLOW_PLUGS_TIME, gp.glowPlugsTime);
+
+  hal_mock_set_millis(31000);
+  glowPlugs_process(&gp);
+  TEST_ASSERT_EQUAL_INT32(MAX_GLOW_PLUGS_TIME - 1, gp.glowPlugsTime);
 }
 
 void test_glow_process_returns_early_when_not_initialized(void) {
@@ -185,6 +234,8 @@ int main(void) {
   RUN_TEST(test_glow_still_heating_before_expiry);
   RUN_TEST(test_glow_process_disables_after_elapsed_time);
   RUN_TEST(test_glow_process_does_not_decrement_in_same_second);
+  RUN_TEST(test_glow_process_counts_seconds_a_long_pass_hid);
+  RUN_TEST(test_glow_afterglow_counts_from_its_own_start);
   RUN_TEST(test_glow_process_returns_early_when_not_initialized);
   RUN_TEST(test_glow_warm_after_start_prevents_reheat);
   RUN_TEST(test_glow_process_triggers_heat_on_cold_rpm);

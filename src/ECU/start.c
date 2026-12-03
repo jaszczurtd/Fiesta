@@ -101,9 +101,6 @@ NOINIT static start_persistent_state_t s_startPersistentState;
 static hal_mutex_t turboStateMutex = NULL;
 static uint8_t s_consoleTxBuffer[4096];
 static uint32_t s_consoleReportedDrops;
-#ifdef VP37
-static hal_mutex_t vp37StateMutex = NULL;
-#endif
 
 /**
  * @brief Create shared module mutexes once during startup.
@@ -113,11 +110,6 @@ static void start_initContextMutexes(void) {
   if (turboStateMutex == NULL) {
     turboStateMutex = hal_mutex_create();
   }
-#ifdef VP37
-  if (vp37StateMutex == NULL) {
-    vp37StateMutex = hal_mutex_create();
-  }
-#endif
   hal_critical_section_exit();
 }
 
@@ -149,6 +141,8 @@ static void start_forceWatchdogReset(const char *reason) {
   while (true) {
     ledOn = !ledOn;
     hal_gpio_write(JH_HW_NODE_BOARD_STATUS_LED_PIN_OUT, ledOn);
+    size_t written = 0U;
+    (void)hal_serial_buffered_poll(512U, &written);
     // Intentionally do not feed/update watchdog.
     hal_idle();
     hal_delay_ms(150);
@@ -298,6 +292,29 @@ static void feedWatchdogDuringPersistence(void *user) {
   watchdog_feed();
 }
 
+#ifdef VP37
+/**
+ * @brief Run the first VP37 start-up attempt on core 0.
+ * @note The adapter repeats a failed calibration from vp37AdapterService() and
+ * reports every result. Only a baseline that is not ready at power-up resets
+ * the board, since the Adjustometer may still be starting.
+ */
+static void start_initVP37(void) {
+  if (vp37AdapterStartupBegin(&s_ctx.injectionPump) ==
+      VP37_INIT_BASELINE_NOT_READY) {
+    start_forceWatchdogReset("VP37 baseline not ready at startup");
+  }
+}
+#endif
+
+static void start_finishCore0(void) {
+  setStartedCore0();
+  start_reportCore1InitError();
+  deb("Fiesta MTDDI started: %s\n", isEnvironmentStarted() ? "yes" : "no");
+  dtcManagerLogStorageStats();
+  (void)startTests();
+}
+
 /**
  * @brief Initialize all core-0 peripherals, modules and watchdog state.
  */
@@ -387,35 +404,6 @@ static void initializeCore0(void) {
   }
   glowPlugs_initGlowPlugsTime(getGlowPlugsInstance(), coolant);
 
-#ifdef VP37
-  m_mutex_enter_blocking(vp37StateMutex);
-  VP37InitStatus vp37InitStatus = vp37AdapterStart(&s_ctx.injectionPump);
-  m_mutex_exit(vp37StateMutex);
-
-  switch (vp37InitStatus) {
-  case VP37_INIT_OK:
-    break;
-  case VP37_INIT_ALREADY_INITIALIZED:
-    deb("VP37 already initialized");
-    break;
-  case VP37_INIT_BASELINE_NOT_READY:
-    derr("VP37 init failed: adjustometer baseline not ready");
-    start_forceWatchdogReset("VP37 baseline not ready at startup");
-    break;
-  case VP37_INIT_PID_CREATE_FAILED:
-    derr("VP37 init failed: PID controller create failed");
-    break;
-  case VP37_INIT_CALIBRATION_FAILED:
-    derr("VP37 init failed: actuator calibration did not settle");
-    break;
-  case VP37_INIT_OUTPUT_UNAVAILABLE:
-    derr("VP37 init failed: drive outputs unavailable");
-    break;
-  default:
-    derr("VP37 init failed: unknown status=%d", (int)vp37InitStatus);
-    break;
-  }
-#endif
   watchdog_feed();
 
   m_mutex_enter_blocking(turboStateMutex);
@@ -445,15 +433,9 @@ static void initializeCore0(void) {
   if (consoleStatus != HAL_OK) {
     start_forceWatchdogReset("Cannot initialize buffered console");
   }
-  setStartedCore0();
-
-  start_reportCore1InitError();
-
-  deb("Fiesta MTDDI started: %s\n", isEnvironmentStarted() ? "yes" : "no");
-
-  dtcManagerLogStorageStats();
-
-  startTests();
+#ifndef VP37
+  start_finishCore0();
+#endif
 }
 
 // timer functions
@@ -723,23 +705,6 @@ static void initializeCore1(void) {
 
 #ifdef VP37
 /**
- * @brief Take the pump over from core 0 before the first control step.
- * @note Core 0 starts the pump under vp37StateMutex; taking the mutex once
- * makes everything the start-up wrote visible here. From then on the pump
- * belongs to core 1 and core 0 reads only its published snapshot.
- */
-static void start_takeOverVP37(void) {
-  static bool s_vp37TakenOver = false;
-  if (!s_vp37TakenOver) {
-    hal_mutex_lock(vp37StateMutex);
-    hal_mutex_unlock(vp37StateMutex);
-    s_vp37TakenOver = true;
-  }
-}
-#endif
-
-#ifdef VP37
-/**
  * @brief Spin until the VP37 deadline when it is due within the guard time.
  * @param pump Pump whose deadline is waited for.
  * @note Retain DMA blocks during the outer guard. The final short spin is
@@ -789,20 +754,28 @@ static void runCore1(void) {
 
   s_startPersistentState.statusVariable1Val = 1;
 #ifdef VP37
-  start_takeOverVP37();
+  // Core 0 holds the pump during every calibration attempt.
+  const bool ownsPump = vp37AdapterControlOwnsPump(&s_ctx.injectionPump);
   // Reserve the interval before a deadline, but service demand and stop
   // commands when already late: an overloaded loop must not starve them.
-  if (vp37AdapterCanServiceCore1(&s_ctx.injectionPump, hal_micros())) {
+  if (!ownsPump ||
+      vp37AdapterCanServiceCore1(&s_ctx.injectionPump, hal_micros())) {
 #endif
     hal_mutex_lock(turboStateMutex);
     Turbo_process(&s_ctx.turbo);
     hal_mutex_unlock(turboStateMutex);
 #ifdef VP37
-    start_retainVP37BetweenTasks(&s_ctx.injectionPump);
+    if (ownsPump) {
+      start_retainVP37BetweenTasks(&s_ctx.injectionPump);
+    }
 #endif
     s_startPersistentState.statusVariable1Val = 2;
     RPM_process(getRPMInstance());
 #ifdef VP37
+    if (!ownsPump) {
+      hal_idle();
+      return;
+    }
     start_retainVP37BetweenTasks(&s_ctx.injectionPump);
     // A running functional test owns the demand; the application produces it
     // otherwise, including every build without tests.
@@ -811,8 +784,12 @@ static void runCore1(void) {
       engineOperation_process(&s_ctx.engineOp);
       engineOperation_recordDebug(&s_ctx.engineOp);
 #else
-      (void)VP37_setPositionDemandPercentage(&s_ctx.injectionPump,
-                                             getDriverDemandPercent());
+      const uint16_t limit =
+          VP37_getPositionDemandLimitNormalized(&s_ctx.injectionPump);
+      const int32_t demand =
+          hal_math_percent_to_value(getDriverDemandPercent(), (int32_t)limit);
+      (void)VP37_setPositionDemandNormalized(&s_ctx.injectionPump,
+                                             (uint16_t)demand);
 #endif
     }
   }
@@ -834,7 +811,22 @@ void app_start(void) {
 #endif
 }
 
-void app_task0(void) { runCore0(); }
+void app_task0(void) {
+#ifdef VP37
+  static bool startupFinished = false;
+  if (!startupFinished) {
+    // The HAL starts app_task1() only after app_start() returns. Let core 1
+    // arm the Hall IRQ, but hold normal control until calibration finishes.
+    start_initVP37();
+    start_finishCore0();
+    startupFinished = true;
+  } else {
+    // Repeats of the start-up calibration and forced calibrations.
+    vp37AdapterService(&s_ctx.injectionPump);
+  }
+#endif
+  runCore0();
+}
 
 void app_task1(void) {
 #if HAL_TARGET_IS_RP

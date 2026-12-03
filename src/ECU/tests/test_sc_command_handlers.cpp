@@ -162,6 +162,35 @@ const sc_command_test_ops_t k_fake_ops = {
     fakeRun,   fakeStop, fakeSkip,    fakeStatus,
 };
 
+// ── VP37 calibration seen through fake operations ─────────────────────────
+
+struct fake_vp37_cal_t {
+  sc_command_vp37_cal_status_t status;
+  hal_status_t clear_status;
+  hal_status_t run_status;
+  unsigned clear_calls;
+  unsigned run_calls;
+};
+
+fake_vp37_cal_t s_cal = {};
+
+void fakeCalStatus(void *, sc_command_vp37_cal_status_t *out) {
+  *out = s_cal.status;
+}
+
+hal_status_t fakeCalClear(void *) {
+  ++s_cal.clear_calls;
+  return s_cal.clear_status;
+}
+
+hal_status_t fakeCalRun(void *) {
+  ++s_cal.run_calls;
+  return s_cal.run_status;
+}
+
+const sc_command_vp37_cal_ops_t k_fake_cal_ops = {fakeCalStatus, fakeCalClear,
+                                                  fakeCalRun};
+
 /** @brief Router with the full service and the fake tests installed. */
 struct test_service_t {
   test_values_t active;
@@ -178,6 +207,7 @@ void startTestService(test_service_t *fixture) {
   sc_command_service_config_t config =
       serviceConfig(&fixture->active, &fixture->staging);
   config.tests = &k_fake_ops;
+  config.vp37_cal = &k_fake_cal_ops;
   TEST_ASSERT_EQUAL_INT(
       HAL_OK,
       sc_command_service_init(&fixture->service, fixture->router, &config));
@@ -224,6 +254,12 @@ void setUp(void) {
   s_set_applied_count = 0u;
   s_foreign_call_count = 0u;
   s_commit_status = HAL_OK;
+  s_cal = {};
+  s_cal.clear_status = HAL_OK;
+  s_cal.run_status = HAL_OK;
+  s_cal.status.state = SC_VP37_CAL_STATE_READY;
+  s_cal.status.result = SC_VP37_CAL_RESULT_OK;
+  s_cal.status.source = SC_VP37_CAL_SOURCE_NONE;
 }
 
 void tearDown(void) {}
@@ -523,7 +559,7 @@ void test_test_commands_are_registered_only_with_complete_operations(void) {
   size_t command_count = 0u;
   TEST_ASSERT_EQUAL_INT(
       HAL_OK, hal_command_router_count(fixture.router, &command_count));
-  TEST_ASSERT_EQUAL_UINT(17u, command_count);
+  TEST_ASSERT_EQUAL_UINT(20u, command_count);
   TEST_ASSERT_LESS_OR_EQUAL_UINT(HAL_COMMAND_ROUTER_MAX_COMMANDS,
                                  command_count);
   TEST_ASSERT_EQUAL_INT(HAL_OK, sc_command_service_deinit(&fixture.service));
@@ -710,6 +746,141 @@ void test_test_actions_require_authentication_and_map_refusals(void) {
   stopTestService(&fixture);
 }
 
+void test_vp37_cal_commands_are_registered_only_with_complete_operations(void) {
+  hal_command_router_t router = nullptr;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_command_router_create(&router));
+  test_values_t active = {1, 0};
+  test_values_t staging = active;
+  sc_command_service_config_t config = serviceConfig(&active, &staging);
+  sc_command_vp37_cal_ops_t incomplete = k_fake_cal_ops;
+  incomplete.run = nullptr;
+  config.vp37_cal = &incomplete;
+  sc_command_service_t service = {};
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                        sc_command_service_init(&service, router, &config));
+  size_t command_count = 0u;
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_command_router_count(router, &command_count));
+  TEST_ASSERT_EQUAL_UINT(0u, command_count);
+
+  // Without the operations the commands stay unknown.
+  config.vp37_cal = nullptr;
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        sc_command_service_init(&service, router, &config));
+  TEST_ASSERT_EQUAL_INT(HAL_OK,
+                        hal_command_router_count(router, &command_count));
+  TEST_ASSERT_EQUAL_UINT(9u, command_count);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, sc_command_service_deinit(&service));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_command_router_destroy(router));
+}
+
+void test_vp37_cal_status_reports_axis_and_reference_when_valid(void) {
+  test_service_t fixture;
+  startTestService(&fixture);
+  char body[HAL_COMMAND_RESPONSE_BUFFER_SIZE + 1u] = {};
+
+  // Before any attempt: no axis, no reference.
+  s_cal.status.state = SC_VP37_CAL_STATE_CALIBRATING;
+  s_cal.status.result = SC_VP37_CAL_RESULT_NONE;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, sendText(fixture, SC_CMD_VP37_CAL_STATUS,
+                                         nullptr, false, body, sizeof(body)));
+  TEST_ASSERT_EQUAL_STRING("SC_OK VP37_CAL state=calibrating result=none "
+                           "attempts=0 stored=0 source=none",
+                           body);
+
+  // A measured axis has no reference behind it.
+  s_cal.status = {SC_VP37_CAL_STATE_READY,
+                  SC_VP37_CAL_RESULT_OK,
+                  SC_VP37_CAL_SOURCE_MEASURED,
+                  1u,
+                  false,
+                  true,
+                  -120,
+                  4040,
+                  8200,
+                  false,
+                  0,
+                  0,
+                  0};
+  TEST_ASSERT_EQUAL_INT(HAL_OK, sendText(fixture, SC_CMD_VP37_CAL_STATUS,
+                                         nullptr, false, body, sizeof(body)));
+  TEST_ASSERT_EQUAL_STRING("SC_OK VP37_CAL state=ready result=ok attempts=1 "
+                           "stored=0 source=measured min=-120 mid=4040 "
+                           "max=8200",
+                           body);
+
+  // The longest reply still fits one frame.
+  s_cal.status = {SC_VP37_CAL_STATE_CALIBRATING,
+                  SC_VP37_CAL_RESULT_INTERRUPTED,
+                  SC_VP37_CAL_SOURCE_LEARNED,
+                  UINT32_MAX,
+                  true,
+                  true,
+                  INT32_MIN,
+                  INT32_MIN,
+                  INT32_MIN,
+                  true,
+                  INT32_MIN,
+                  INT32_MIN,
+                  INT16_MIN};
+  TEST_ASSERT_EQUAL_INT(HAL_OK, sendText(fixture, SC_CMD_VP37_CAL_STATUS,
+                                         nullptr, false, body, sizeof(body)));
+  TEST_ASSERT_EQUAL_STRING(
+      "SC_OK VP37_CAL state=calibrating result=interrupted "
+      "attempts=4294967295 stored=1 source=learned min=-2147483648 "
+      "mid=-2147483648 max=-2147483648 rest=-2147483648 top=-2147483648 "
+      "ft_x10=-32768",
+      body);
+
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL, sendText(fixture, SC_CMD_VP37_CAL_STATUS,
+                                             "now", false, body, sizeof(body)));
+  TEST_ASSERT_EQUAL_STRING("SC_UNKNOWN_CMD", body);
+  stopTestService(&fixture);
+}
+
+void test_vp37_cal_actions_require_authentication_and_map_refusals(void) {
+  test_service_t fixture;
+  startTestService(&fixture);
+  char body[HAL_COMMAND_RESPONSE_BUFFER_SIZE + 1u] = {};
+
+  TEST_ASSERT_NOT_EQUAL(HAL_OK, sendText(fixture, SC_CMD_VP37_CAL_CLEAR,
+                                         nullptr, false, body, sizeof(body)));
+  TEST_ASSERT_NOT_EQUAL(HAL_OK, sendText(fixture, SC_CMD_VP37_CAL_RUN, nullptr,
+                                         false, body, sizeof(body)));
+  TEST_ASSERT_EQUAL_UINT(0u, s_cal.clear_calls);
+  TEST_ASSERT_EQUAL_UINT(0u, s_cal.run_calls);
+
+  TEST_ASSERT_EQUAL_INT(HAL_OK, sendText(fixture, SC_CMD_VP37_CAL_CLEAR,
+                                         nullptr, true, body, sizeof(body)));
+  TEST_ASSERT_EQUAL_STRING("SC_OK VP37_CAL_CLEAR", body);
+  s_cal.clear_status = HAL_EPERM;
+  TEST_ASSERT_EQUAL_INT(HAL_EPERM, sendText(fixture, SC_CMD_VP37_CAL_CLEAR,
+                                            nullptr, true, body, sizeof(body)));
+  TEST_ASSERT_EQUAL_STRING("SC_NOT_READY ENGINE_RUNNING", body);
+  s_cal.clear_status = HAL_EIO;
+  TEST_ASSERT_EQUAL_INT(HAL_EIO, sendText(fixture, SC_CMD_VP37_CAL_CLEAR,
+                                          nullptr, true, body, sizeof(body)));
+  TEST_ASSERT_EQUAL_STRING("SC_NOT_READY STORAGE_FAILED", body);
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL, sendText(fixture, SC_CMD_VP37_CAL_CLEAR,
+                                             "all", true, body, sizeof(body)));
+  TEST_ASSERT_EQUAL_STRING("SC_UNKNOWN_CMD", body);
+  TEST_ASSERT_EQUAL_UINT(3u, s_cal.clear_calls);
+
+  TEST_ASSERT_EQUAL_INT(HAL_OK, sendText(fixture, SC_CMD_VP37_CAL_RUN, nullptr,
+                                         true, body, sizeof(body)));
+  TEST_ASSERT_EQUAL_STRING("SC_OK VP37_CAL_RUN", body);
+  s_cal.run_status = HAL_EBUSY;
+  TEST_ASSERT_EQUAL_INT(HAL_EBUSY, sendText(fixture, SC_CMD_VP37_CAL_RUN,
+                                            nullptr, true, body, sizeof(body)));
+  TEST_ASSERT_EQUAL_STRING("SC_NOT_READY BUSY", body);
+  s_cal.run_status = HAL_EPERM;
+  TEST_ASSERT_EQUAL_INT(HAL_EPERM, sendText(fixture, SC_CMD_VP37_CAL_RUN,
+                                            nullptr, true, body, sizeof(body)));
+  TEST_ASSERT_EQUAL_STRING("SC_NOT_READY ENGINE_RUNNING", body);
+  TEST_ASSERT_EQUAL_UINT(3u, s_cal.run_calls);
+  stopTestService(&fixture);
+}
+
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_full_service_rolls_back_and_can_be_initialized_again);
@@ -719,5 +890,8 @@ int main(void) {
   RUN_TEST(test_test_catalog_reads_need_no_authentication);
   RUN_TEST(test_test_status_reports_sequence_drive_progress_and_last_result);
   RUN_TEST(test_test_actions_require_authentication_and_map_refusals);
+  RUN_TEST(test_vp37_cal_commands_are_registered_only_with_complete_operations);
+  RUN_TEST(test_vp37_cal_status_reports_axis_and_reference_when_valid);
+  RUN_TEST(test_vp37_cal_actions_require_authentication_and_map_refusals);
   return UNITY_END();
 }

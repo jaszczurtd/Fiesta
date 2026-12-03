@@ -64,6 +64,15 @@ void sc_cli_format_test_status(const struct ScTestStatus *status,
                                bool with_time, char *buffer,
                                size_t buffer_size);
 
+/**
+ * @brief One-line summary of the VP37 calibration status: state, latest
+ *        result and attempts, saved reference, and the stroke and reference
+ *        values the ECU reported.
+ */
+struct ScVp37CalStatus;
+void sc_cli_format_vp37_cal_status(const struct ScVp37CalStatus *status,
+                                   char *buffer, size_t buffer_size);
+
 #ifdef __cplusplus
 }
 #endif

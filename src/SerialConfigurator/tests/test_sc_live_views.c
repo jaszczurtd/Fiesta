@@ -40,6 +40,16 @@ GtkWidget *sc_tests_tab_build(AppState *state, size_t index) {
   return gtk_label_new("");
 }
 
+static unsigned s_vp37_tabs_built;
+static size_t s_vp37_tab_index;
+
+GtkWidget *sc_vp37_cal_tab_build(AppState *state, size_t index) {
+  (void)state;
+  ++s_vp37_tabs_built;
+  s_vp37_tab_index = index;
+  return gtk_label_new("");
+}
+
 static const char *tab_text(GtkWidget *notebook, int page) {
   return gtk_notebook_get_tab_label_text(
       GTK_NOTEBOOK(notebook),
@@ -806,6 +816,7 @@ int main(void) {
   assert(strcmp(tab_text(clocks, 1),
                 sc_i18n_string_get(SC_I18N_VALUES_SUBTAB_TESTS)) == 0);
   assert(s_tests_tabs_built == 1u && s_tests_tab_index == 1u);
+  assert(s_vp37_tabs_built == 0u);
   assert(!GTK_IS_NOTEBOOK(gtk_notebook_get_nth_page(GTK_NOTEBOOK(modules), 1)));
   puts("PASS: Clocks page has the Settings and Tests sub-tabs");
 
@@ -831,6 +842,28 @@ int main(void) {
   g_object_unref(list);
   memset(state.module_rows, 0, sizeof(state.module_rows));
   puts("PASS: a double-click on a module opens its Values sub-tab");
+
+  /* The ECU page adds the VP37 calibration after its tests. The fake answers
+   * its parameter reads as Clocks does, which the Settings page accepts. */
+  state.core.modules[0].detected = true;
+  snprintf(state.core.modules[0].port_path,
+           sizeof(state.core.modules[0].port_path), "/dev/clocks");
+  sc_values_tab_rebuild(&state, true);
+  modules = gtk_widget_get_first_child(values);
+  assert(strcmp(tab_text(modules, 0), SC_MODULE_ECU) == 0);
+  GtkWidget *ecu = gtk_notebook_get_nth_page(GTK_NOTEBOOK(modules), 0);
+  assert(GTK_IS_NOTEBOOK(ecu));
+  assert(gtk_notebook_get_n_pages(GTK_NOTEBOOK(ecu)) == 3);
+  assert(strcmp(tab_text(ecu, 1),
+                sc_i18n_string_get(SC_I18N_VALUES_SUBTAB_TESTS)) == 0);
+  assert(strcmp(tab_text(ecu, 2),
+                sc_i18n_string_get(SC_I18N_VALUES_SUBTAB_VP37_CAL)) == 0);
+  assert(s_vp37_tabs_built == 1u && s_vp37_tab_index == 0u);
+  GtkWidget *clocks_again = gtk_notebook_get_nth_page(GTK_NOTEBOOK(modules), 1);
+  assert(gtk_notebook_get_n_pages(GTK_NOTEBOOK(clocks_again)) == 2);
+  state.core.modules[0].detected = false;
+  state.core.modules[0].port_path[0] = '\0';
+  puts("PASS: ECU page has the Settings, Tests and VP37 calibration sub-tabs");
 
   g_object_unref(main_tabs);
   state.values_tab_root = NULL;

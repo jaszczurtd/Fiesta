@@ -38,6 +38,9 @@
 #define SC_COMMAND_REGISTERED_TEST_STOP UINT32_C(0x4000)
 #define SC_COMMAND_REGISTERED_TEST_SKIP UINT32_C(0x8000)
 #define SC_COMMAND_REGISTERED_TEST_STATUS UINT32_C(0x10000)
+#define SC_COMMAND_REGISTERED_VP37_CAL_STATUS UINT32_C(0x20000)
+#define SC_COMMAND_REGISTERED_VP37_CAL_CLEAR UINT32_C(0x40000)
+#define SC_COMMAND_REGISTERED_VP37_CAL_RUN UINT32_C(0x80000)
 
 typedef struct {
   hal_command_response_t *response;
@@ -941,6 +944,118 @@ static const sc_test_command_t k_test_commands[] = {
      SC_COMMAND_REGISTERED_TEST_SKIP},
 };
 
+/* ── VP37 start-up calibration ─────────────────────────────────────── */
+
+static hal_status_t handle_vp37_cal_status(const hal_command_request_t *request,
+                                           hal_command_response_t *response,
+                                           void *user) {
+  const sc_command_service_t *service = (const sc_command_service_t *)user;
+  if (!request_has_no_arguments(request)) {
+    return response_write_with_status(response, SC_STATUS_UNKNOWN_CMD,
+                                      HAL_EINVAL);
+  }
+  sc_command_vp37_cal_status_t snapshot = {0};
+  service->config.vp37_cal->status(service->config.user, &snapshot);
+  if ((snapshot.state == NULL) || (snapshot.result == NULL) ||
+      (snapshot.source == NULL)) {
+    return HAL_EINVAL;
+  }
+  char payload[SC_COMMAND_TEST_RESPONSE_SIZE] = {0};
+  size_t length = 0u;
+  bool fits = payload_append(payload, sizeof(payload), &length,
+                             SC_REPLY_VP37_CAL_STATUS_HEAD) &&
+              payload_append_pair(payload, sizeof(payload), &length,
+                                  SC_VP37_CAL_KEY_STATE, snapshot.state) &&
+              payload_append_pair(payload, sizeof(payload), &length,
+                                  SC_VP37_CAL_KEY_RESULT, snapshot.result) &&
+              payload_append_unsigned(payload, sizeof(payload), &length,
+                                      SC_VP37_CAL_KEY_ATTEMPTS,
+                                      (unsigned long)snapshot.attempts) &&
+              payload_append_unsigned(payload, sizeof(payload), &length,
+                                      SC_VP37_CAL_KEY_STORED,
+                                      snapshot.stored ? 1ul : 0ul) &&
+              payload_append_pair(payload, sizeof(payload), &length,
+                                  SC_VP37_CAL_KEY_SOURCE, snapshot.source);
+  if (fits && snapshot.axis_valid) {
+    fits = payload_append_signed(payload, sizeof(payload), &length,
+                                 SC_VP37_CAL_KEY_MIN, (long)snapshot.min) &&
+           payload_append_signed(payload, sizeof(payload), &length,
+                                 SC_VP37_CAL_KEY_MID, (long)snapshot.mid) &&
+           payload_append_signed(payload, sizeof(payload), &length,
+                                 SC_VP37_CAL_KEY_MAX, (long)snapshot.max);
+  }
+  if (fits && snapshot.reference_valid) {
+    fits =
+        payload_append_signed(payload, sizeof(payload), &length,
+                              SC_VP37_CAL_KEY_REST, (long)snapshot.rest_hz) &&
+        payload_append_signed(payload, sizeof(payload), &length,
+                              SC_VP37_CAL_KEY_TOP, (long)snapshot.top_hz) &&
+        payload_append_signed(payload, sizeof(payload), &length,
+                              SC_VP37_CAL_KEY_FT_X10, (long)snapshot.ft_x10);
+  }
+  if (!fits) {
+    return HAL_EOVERFLOW;
+  }
+  return response_write(response, payload);
+}
+
+/** @brief Reply to a calibration request: its own payload, or the reason the
+ * module refused it. */
+static hal_status_t write_vp37_cal_result(hal_command_response_t *response,
+                                          hal_status_t status,
+                                          const char *ok_payload) {
+  if (status == HAL_OK) {
+    return response_write(response, ok_payload);
+  }
+  if (status == HAL_EPERM) {
+    return response_write_with_status(
+        response, SC_REPLY_NOT_READY_ENGINE_RUNNING, HAL_EPERM);
+  }
+  if (status == HAL_EBUSY) {
+    return response_write_with_status(response, SC_REPLY_NOT_READY_BUSY,
+                                      HAL_EBUSY);
+  }
+  return response_write_with_status(response, SC_REPLY_NOT_READY_STORAGE_FAILED,
+                                    status);
+}
+
+static hal_status_t handle_vp37_cal_clear(const hal_command_request_t *request,
+                                          hal_command_response_t *response,
+                                          void *user) {
+  const sc_command_service_t *service = (const sc_command_service_t *)user;
+  if (!request_has_no_arguments(request)) {
+    return response_write_with_status(response, SC_STATUS_UNKNOWN_CMD,
+                                      HAL_EINVAL);
+  }
+  return write_vp37_cal_result(
+      response, service->config.vp37_cal->clear(service->config.user),
+      SC_REPLY_VP37_CAL_CLEAR);
+}
+
+static hal_status_t handle_vp37_cal_run(const hal_command_request_t *request,
+                                        hal_command_response_t *response,
+                                        void *user) {
+  const sc_command_service_t *service = (const sc_command_service_t *)user;
+  if (!request_has_no_arguments(request)) {
+    return response_write_with_status(response, SC_STATUS_UNKNOWN_CMD,
+                                      HAL_EINVAL);
+  }
+  return write_vp37_cal_result(
+      response, service->config.vp37_cal->run(service->config.user),
+      SC_REPLY_VP37_CAL_RUN);
+}
+
+/** @brief The SC_VP37_CAL_* commands: the status needs no authentication,
+ * deleting the reference and recalibrating do. */
+static const sc_test_command_t k_vp37_cal_commands[] = {
+    {SC_CMD_VP37_CAL_STATUS, handle_vp37_cal_status, 0u,
+     SC_COMMAND_REGISTERED_VP37_CAL_STATUS},
+    {SC_CMD_VP37_CAL_CLEAR, handle_vp37_cal_clear,
+     HAL_COMMAND_SECURITY_AUTHENTICATED, SC_COMMAND_REGISTERED_VP37_CAL_CLEAR},
+    {SC_CMD_VP37_CAL_RUN, handle_vp37_cal_run,
+     HAL_COMMAND_SECURITY_AUTHENTICATED, SC_COMMAND_REGISTERED_VP37_CAL_RUN},
+};
+
 static hal_status_t register_command(sc_command_service_t *service,
                                      const char *name,
                                      hal_command_security_flags_t security,
@@ -1015,7 +1130,18 @@ static hal_status_t unregister_commands(sc_command_service_t *service) {
     unregister_and_record(service, command.name, command.handler,
                           command.registered_bit, &first_error);
   }
+  for (size_t index = 0u; index < COUNTOF(k_vp37_cal_commands); ++index) {
+    sc_test_command_t command = k_vp37_cal_commands[index];
+    unregister_and_record(service, command.name, command.handler,
+                          command.registered_bit, &first_error);
+  }
   return first_error;
+}
+
+static bool vp37_cal_config_valid(const sc_command_service_config_t *config) {
+  const sc_command_vp37_cal_ops_t *ops = config->vp37_cal;
+  return (ops == NULL) ||
+         ((ops->status != NULL) && (ops->clear != NULL) && (ops->run != NULL));
 }
 
 static bool test_config_valid(const sc_command_service_config_t *config) {
@@ -1048,7 +1174,8 @@ sc_command_service_init(sc_command_service_t *service,
       config->param_count == 0u ||
       config->allowed_sources !=
           HAL_COMMAND_SOURCE_MASK(HAL_COMMAND_SOURCE_SERIAL_SESSION) ||
-      !write_config_valid(config) || !test_config_valid(config)) {
+      !write_config_valid(config) || !test_config_valid(config) ||
+      !vp37_cal_config_valid(config)) {
     return HAL_EINVAL;
   }
   if (service->initialized) {
@@ -1115,6 +1242,14 @@ sc_command_service_init(sc_command_service_t *service,
        (index < COUNTOF(k_test_commands));
        ++index) {
     sc_test_command_t command = k_test_commands[index];
+    status = register_command(service, command.name, command.security,
+                              command.handler, command.registered_bit);
+  }
+  for (size_t index = 0u;
+       (status == HAL_OK) && (service->config.vp37_cal != NULL) &&
+       (index < COUNTOF(k_vp37_cal_commands));
+       ++index) {
+    sc_test_command_t command = k_vp37_cal_commands[index];
     status = register_command(service, command.name, command.security,
                               command.handler, command.registered_bit);
   }

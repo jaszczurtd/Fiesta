@@ -288,6 +288,68 @@ static const char *const k_strings_en[SC_I18N_KEY_COUNT] = {
         "stopped: contact with the configurator lost",
     [SC_I18N_TEST_RESULT_SESSION_END] = "stopped: session ended",
     [SC_I18N_TEST_RESULT_ENGINE_RUNNING] = "stopped: the engine started",
+    [SC_I18N_VALUES_SUBTAB_VP37_CAL] = "VP37 calibration",
+    [SC_I18N_VP37_CAL_NONE] =
+        "This firmware does not report the VP37 calibration",
+    [SC_I18N_VP37_CAL_LOAD_FAILED_FMT] = "Failed to read the calibration: %s",
+    [SC_I18N_VP37_CAL_STATE_CALIBRATING] =
+        "Calibrating: the pump waits for the result",
+    [SC_I18N_VP37_CAL_STATE_READY] = "Calibrated: the pump runs",
+    [SC_I18N_VP37_CAL_STATE_STOPPED] =
+        "Not calibrated: the actuator drive is off",
+    [SC_I18N_VP37_CAL_NO_ATTEMPT] = "Last attempt: none yet",
+    [SC_I18N_VP37_CAL_RESULT_FMT] = "Last attempt: %s (attempt %u)",
+    [SC_I18N_VP37_CAL_RESULT_OK] = "succeeded",
+    [SC_I18N_VP37_CAL_RESULT_ALREADY] = "the pump was calibrated before",
+    [SC_I18N_VP37_CAL_RESULT_BASELINE] =
+        "the Adjustometer baseline was not ready",
+    [SC_I18N_VP37_CAL_RESULT_PID] = "the position controller did not start",
+    [SC_I18N_VP37_CAL_RESULT_FAILED] = "the sweeps found no consistent stroke",
+    [SC_I18N_VP37_CAL_RESULT_INTERRUPTED] =
+        "interrupted by the engine, the drive or a bad reading",
+    [SC_I18N_VP37_CAL_RESULT_OUTPUT] = "the actuator outputs are missing",
+    [SC_I18N_VP37_CAL_SOURCE_FMT] = "Stroke in use: %s",
+    [SC_I18N_VP37_CAL_SOURCE_NONE] = "none",
+    [SC_I18N_VP37_CAL_SOURCE_MEASURED] = "measured at this start, not saved",
+    [SC_I18N_VP37_CAL_SOURCE_LEARNED] = "measured at this start and saved",
+    [SC_I18N_VP37_CAL_SOURCE_REUSED] = "taken from the saved reference",
+    [SC_I18N_VP37_CAL_AXIS_FMT] = "MIN %d Hz    MID %d Hz    MAX %d Hz",
+    [SC_I18N_VP37_CAL_STORED_YES] = "Saved for the next start: yes",
+    [SC_I18N_VP37_CAL_STORED_NO] = "Saved for the next start: no, the next "
+                                   "start measures the stroke again",
+    [SC_I18N_VP37_CAL_REFERENCE_FMT] =
+        "Reference of this stroke: rest %d Hz, top %d Hz, fuel %.1f °C",
+    [SC_I18N_VP37_CAL_HZ_NOTE] =
+        "Positions are Adjustometer frequencies below its baseline.",
+    [SC_I18N_VP37_CAL_BTN_CLEAR] = "Reset saved min/mid/max",
+    [SC_I18N_VP37_CAL_BTN_RUN] = "Force calibration",
+    [SC_I18N_VP37_CAL_BTN_REFRESH] = "Refresh",
+    [SC_I18N_VP37_CAL_BTN_CONFIRM] = "Confirm",
+    [SC_I18N_VP37_CAL_BTN_CANCEL] = "Cancel",
+    [SC_I18N_VP37_CAL_CONFIRM_CLEAR] =
+        "Delete the saved reference? The pump keeps its stroke until the next "
+        "start, which measures a new one.",
+    [SC_I18N_VP37_CAL_CONFIRM_RUN] =
+        "Calibrate now? The pump stops for the sweeps, and the ECU does not "
+        "answer for a few seconds.",
+    [SC_I18N_VP37_CAL_CLEARED] = "Saved reference deleted.",
+    [SC_I18N_VP37_CAL_RUN_STARTED] =
+        "Calibration started, waiting for the ECU...",
+    [SC_I18N_VP37_CAL_WAITING] =
+        "The ECU is calibrating and does not answer yet...",
+    [SC_I18N_VP37_CAL_RUN_DONE_FMT] = "Calibration finished: %s.",
+    [SC_I18N_VP37_CAL_RUN_STOPPED_FMT] =
+        "Calibration gave up: %s. The actuator drive stays off.",
+    [SC_I18N_VP37_CAL_TIMEOUT] =
+        "The ECU did not report a finished calibration in time.",
+    [SC_I18N_VP37_CAL_BUSY] = "a calibration or a test is in progress",
+    [SC_I18N_VP37_CAL_STORAGE_FAILED] = "the flash write failed",
+    [SC_I18N_VP37_CAL_NOTE] =
+        "Both actions need the engine stopped. Resetting deletes only the "
+        "saved values: the pump keeps running with its stroke, and the next "
+        "start measures a new one. Forcing a calibration measures the stroke "
+        "now and saves it when two sweeps agree; if it gives up, the actuator "
+        "drive stays off until the next forced calibration or start.",
 };
 
 /*
@@ -589,6 +651,68 @@ static const char *const k_strings_pl[SC_I18N_KEY_COUNT] = {
         "zatrzymany: utracono kontakt z konfiguratorem",
     [SC_I18N_TEST_RESULT_SESSION_END] = "zatrzymany: koniec sesji",
     [SC_I18N_TEST_RESULT_ENGINE_RUNNING] = "zatrzymany: silnik uruchomiony",
+    [SC_I18N_VALUES_SUBTAB_VP37_CAL] = "Kalibracja VP37",
+    [SC_I18N_VP37_CAL_NONE] = "Ten firmware nie podaje stanu kalibracji VP37",
+    [SC_I18N_VP37_CAL_LOAD_FAILED_FMT] =
+        "Odczyt kalibracji nie powiódł się: %s",
+    [SC_I18N_VP37_CAL_STATE_CALIBRATING] =
+        "Kalibracja w toku: pompa czeka na wynik",
+    [SC_I18N_VP37_CAL_STATE_READY] = "Skalibrowana: pompa pracuje",
+    [SC_I18N_VP37_CAL_STATE_STOPPED] =
+        "Bez kalibracji: napęd nastawnika jest wyłączony",
+    [SC_I18N_VP37_CAL_NO_ATTEMPT] = "Ostatnia próba: jeszcze żadnej",
+    [SC_I18N_VP37_CAL_RESULT_FMT] = "Ostatnia próba: %s (próba %u)",
+    [SC_I18N_VP37_CAL_RESULT_OK] = "udana",
+    [SC_I18N_VP37_CAL_RESULT_ALREADY] = "pompa była już skalibrowana",
+    [SC_I18N_VP37_CAL_RESULT_BASELINE] =
+        "baseline Adjustometera nie był gotowy",
+    [SC_I18N_VP37_CAL_RESULT_PID] = "regulator położenia nie wystartował",
+    [SC_I18N_VP37_CAL_RESULT_FAILED] = "przejazdy nie dały zgodnego skoku",
+    [SC_I18N_VP37_CAL_RESULT_INTERRUPTED] =
+        "przerwana przez silnik, napęd albo błędny odczyt",
+    [SC_I18N_VP37_CAL_RESULT_OUTPUT] = "brak wyjść nastawnika",
+    [SC_I18N_VP37_CAL_SOURCE_FMT] = "Skok w użyciu: %s",
+    [SC_I18N_VP37_CAL_SOURCE_NONE] = "brak",
+    [SC_I18N_VP37_CAL_SOURCE_MEASURED] =
+        "zmierzony przy tym starcie, bez zapisu",
+    [SC_I18N_VP37_CAL_SOURCE_LEARNED] = "zmierzony przy tym starcie i zapisany",
+    [SC_I18N_VP37_CAL_SOURCE_REUSED] = "wzięty z zapisanej referencji",
+    [SC_I18N_VP37_CAL_AXIS_FMT] = "MIN %d Hz    MID %d Hz    MAX %d Hz",
+    [SC_I18N_VP37_CAL_STORED_YES] = "Zapisana na następny start: tak",
+    [SC_I18N_VP37_CAL_STORED_NO] =
+        "Zapisana na następny start: nie, następny start zmierzy skok od nowa",
+    [SC_I18N_VP37_CAL_REFERENCE_FMT] =
+        "Referencja tego skoku: spoczynek %d Hz, góra %d Hz, paliwo %.1f °C",
+    [SC_I18N_VP37_CAL_HZ_NOTE] =
+        "Położenia to częstotliwości Adjustometera poniżej jego baseline.",
+    [SC_I18N_VP37_CAL_BTN_CLEAR] = "Kasuj zapisane min/mid/max",
+    [SC_I18N_VP37_CAL_BTN_RUN] = "Wymuś kalibrację",
+    [SC_I18N_VP37_CAL_BTN_REFRESH] = "Odśwież",
+    [SC_I18N_VP37_CAL_BTN_CONFIRM] = "Potwierdź",
+    [SC_I18N_VP37_CAL_BTN_CANCEL] = "Anuluj",
+    [SC_I18N_VP37_CAL_CONFIRM_CLEAR] =
+        "Usunąć zapisaną referencję? Pompa zachowa skok do następnego startu, "
+        "który zmierzy nowy.",
+    [SC_I18N_VP37_CAL_CONFIRM_RUN] =
+        "Kalibrować teraz? Pompa stanie na czas przejazdów, a ECU przez kilka "
+        "sekund nie odpowiada.",
+    [SC_I18N_VP37_CAL_CLEARED] = "Zapisana referencja usunięta.",
+    [SC_I18N_VP37_CAL_RUN_STARTED] = "Kalibracja rozpoczęta, czekam na ECU...",
+    [SC_I18N_VP37_CAL_WAITING] = "ECU kalibruje i jeszcze nie odpowiada...",
+    [SC_I18N_VP37_CAL_RUN_DONE_FMT] = "Kalibracja zakończona: %s.",
+    [SC_I18N_VP37_CAL_RUN_STOPPED_FMT] =
+        "Kalibracja się poddała: %s. Napęd nastawnika pozostaje wyłączony.",
+    [SC_I18N_VP37_CAL_TIMEOUT] =
+        "ECU nie zgłosiło końca kalibracji w oczekiwanym czasie.",
+    [SC_I18N_VP37_CAL_BUSY] = "trwa kalibracja albo test",
+    [SC_I18N_VP37_CAL_STORAGE_FAILED] = "zapis flash się nie udał",
+    [SC_I18N_VP37_CAL_NOTE] =
+        "Obie akcje wymagają zatrzymanego silnika. Kasowanie usuwa tylko "
+        "zapisane wartości: pompa dalej pracuje ze swoim skokiem, a następny "
+        "start zmierzy nowy. Wymuszona kalibracja mierzy skok od razu i "
+        "zapisuje go, gdy dwa przejazdy się zgadzają; jeśli się podda, napęd "
+        "nastawnika pozostaje wyłączony do następnej wymuszonej kalibracji "
+        "albo startu.",
 };
 
 static const char *const *const k_locale_tables[SC_LOCALE_COUNT] = {

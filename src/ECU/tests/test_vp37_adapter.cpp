@@ -11,6 +11,8 @@
 #include "tests_workers.h"
 #include "unity.h"
 #include "vp37_adapter.h"
+#include <hal/storage/hal_eeprom.h>
+#include <hal/storage/hal_kv.h>
 #include <math.h>
 
 // ── Lifecycle ────────────────────────────────────────────────────────────────
@@ -19,6 +21,9 @@ void test_overdue_control_keeps_demand_and_stop_services_schedulable(void) {
   VP37Pump *pump = &getECUContext()->injectionPump;
   pump->controlDueUs = 1000U;
   pump->controlStarted = false;
+  TEST_ASSERT_TRUE(vp37AdapterCanServiceCore1(pump, 0U));
+  pump->vp37Initialized = true;
+  pump->feedback.calibrationDone = true;
   TEST_ASSERT_FALSE(vp37AdapterCanServiceCore1(pump, 0U));
   pump->controlStarted = true;
   TEST_ASSERT_TRUE(vp37AdapterCanServiceCore1(pump, 599U));
@@ -30,10 +35,15 @@ void test_overdue_control_keeps_demand_and_stop_services_schedulable(void) {
   pump->controlDueUs = 200U;
   TEST_ASSERT_FALSE(vp37AdapterCanServiceCore1(pump, UINT32_MAX - 100U));
   TEST_ASSERT_TRUE(vp37AdapterCanServiceCore1(pump, 201U));
+  pump->vp37Initialized = false;
+  TEST_ASSERT_TRUE(vp37AdapterCanServiceCore1(pump, 200U));
   TEST_ASSERT_FALSE(vp37AdapterCanServiceCore1(nullptr, 201U));
 }
 
-void setUp(void) { setUpVp37Fixture(); }
+void setUp(void) {
+  setUpVp37Fixture();
+  vp37AdapterGiveToControlForTest();
+}
 
 void tearDown(void) {
   (void)VP37_currentScanStop();
@@ -334,6 +344,341 @@ void test_adjustometer_status_flags_do_not_auto_set_dtc(void) {
   }
   TEST_ASSERT_EQUAL_UINT8(0, dtcManagerCount(DTC_KIND_ACTIVE));
 }
+// ── Start-up calibration and the owner of the pump ───────────────────────────
+
+#if !ECU_FUNCTIONAL_TESTS_ENABLED
+extern "C" unsigned test_stubs_stop_tests_count(void);
+#endif
+
+static VP37InitStatus s_initScript[8];
+static size_t s_initScriptLength;
+static size_t s_initCalls;
+static hal_status_t s_initLoad;
+static bool s_initEngineTurns; // a Hall edge arrives during the attempt
+static bool s_initSaves;       // two sweeps agree and the reference is saved
+
+/* Stands in for VP37_initWithCalibration(): returns the next scripted result
+ * and leaves the pump as a real start with that result would. */
+static VP37InitStatus scriptedInit(VP37Pump *pump,
+                                   const VP37CalibrationStorage *storage) {
+  VP37CalibrationReference reference;
+  s_initLoad = storage->load(&reference);
+  const size_t step = (s_initCalls < s_initScriptLength)
+                          ? s_initCalls
+                          : s_initScriptLength - 1U;
+  const VP37InitStatus status = s_initScript[step];
+  s_initCalls++;
+  if (s_initSaves) {
+    // Saved as soon as the sweeps agree, before the checks that end a start.
+    const VP37CalibrationReference learned = {
+        .restHz = 34710, .topHz = 26490, .fuelTempDeciC = 190};
+    TEST_ASSERT_EQUAL_INT(HAL_OK, storage->save(&learned));
+  }
+  if (s_initEngineTurns) {
+    RPM_interrupt(getRPMInstance());
+  }
+  const bool started = status == VP37_INIT_OK;
+  pump->vp37Initialized = started;
+  pump->feedback.calibrationDone = started;
+  if (started) {
+    pump->feedback.calibrationSource = VP37_CAL_SOURCE_LEARNED;
+    pump->feedback.adjustMin = 1000;
+    pump->feedback.adjustMiddle = 5000;
+    pump->feedback.adjustMax = 9000;
+    pump->feedback.referenceRestHz = 34700;
+    pump->feedback.referenceTopHz = 26500;
+    pump->feedback.referenceFtDeciC = 215;
+  }
+  VP37_publish(pump);
+  return status;
+}
+
+static void scriptInit(const VP37InitStatus *statuses, size_t count) {
+  TEST_ASSERT_LESS_OR_EQUAL_size_t(COUNTOF(s_initScript), count);
+  for (size_t i = 0U; i < count; ++i) {
+    s_initScript[i] = statuses[i];
+  }
+  s_initScriptLength = count;
+}
+
+/* Power-up: core 0 holds the pump, the drive outputs exist, the Hall input
+ * has been quiet for the interlock's 500 ms and flash holds no record. */
+static VP37Pump *startUpFixture(void) {
+  vp37AdapterResetForTest();
+  VP37Pump *pump = &getECUContext()->injectionPump;
+  *pump = VP37Pump{};
+  pwm_init();
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_eeprom_init(HAL_EEPROM_FLASH, 8192U, 0U));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_kv_init_ex(0U, 8192U));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_clearCalibrationFromKv());
+  hal_mock_set_millis(10000U);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, RPM_create());
+  hal_mock_set_millis(10500U);
+  TEST_ASSERT_TRUE(RPM_calibrationAllowed());
+  s_initCalls = 0U;
+  s_initEngineTurns = false;
+  s_initSaves = false;
+  s_initLoad = HAL_OK;
+  vp37AdapterSetInitForTest(scriptedInit);
+#if ECU_FUNCTIONAL_TESTS_ENABLED
+  // No test left running by an earlier case.
+  TEST_ASSERT_TRUE(initTests());
+#endif
+  return pump;
+}
+
+static VP37AdapterCalInfo readCalibration(const VP37Pump *pump) {
+  VP37AdapterCalInfo info;
+  vp37AdapterReadCalibration(pump, &info);
+  return info;
+}
+
+void test_startup_repeats_a_failed_calibration_twice_then_stops_the_pump(void) {
+  VP37Pump *pump = startUpFixture();
+  static const VP37InitStatus failing[] = {VP37_INIT_CALIBRATION_FAILED};
+  scriptInit(failing, COUNTOF(failing));
+
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_FAILED,
+                        vp37AdapterStartupBegin(pump));
+  TEST_ASSERT_FALSE(vp37AdapterControllerReady());
+  TEST_ASSERT_FALSE(vp37AdapterControlOwnsPump(pump));
+  VP37AdapterCalInfo info = readCalibration(pump);
+  TEST_ASSERT_EQUAL_INT(VP37_ADAPTER_CAL_CALIBRATING, info.state);
+  TEST_ASSERT_EQUAL_UINT8(1U, info.attempts);
+
+  // Repeats keep their distance, so core 0 serves the rest in between.
+  hal_mock_set_millis(11499U);
+  vp37AdapterService(pump);
+  TEST_ASSERT_EQUAL_size_t(1U, s_initCalls);
+  for (uint32_t repeat = 1U; repeat <= ECU_VP37_START_RETRIES; ++repeat) {
+    hal_mock_set_millis(10500U + (repeat * ECU_VP37_START_RETRY_MS));
+    vp37AdapterService(pump);
+    TEST_ASSERT_EQUAL_size_t(1U + repeat, s_initCalls);
+  }
+  TEST_ASSERT_TRUE(vp37AdapterControllerReady());
+  TEST_ASSERT_TRUE(vp37AdapterControlOwnsPump(pump));
+  info = readCalibration(pump);
+  TEST_ASSERT_EQUAL_INT(VP37_ADAPTER_CAL_STOPPED, info.state);
+  TEST_ASSERT_TRUE(info.attempted);
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_FAILED, info.result);
+  TEST_ASSERT_EQUAL_UINT8(1U + ECU_VP37_START_RETRIES, info.attempts);
+  TEST_ASSERT_EQUAL_INT(VP37_CAL_SOURCE_NONE, info.source);
+
+  hal_mock_advance_millis(60000U);
+  vp37AdapterService(pump);
+  TEST_ASSERT_EQUAL_size_t(1U + ECU_VP37_START_RETRIES, s_initCalls);
+}
+
+void test_startup_repeats_interruptions_by_the_engine_without_counting(void) {
+  VP37Pump *pump = startUpFixture();
+  static const VP37InitStatus interrupted[] = {
+      VP37_INIT_CALIBRATION_INTERRUPTED};
+  scriptInit(interrupted, COUNTOF(interrupted));
+  s_initEngineTurns = true;
+
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_INTERRUPTED,
+                        vp37AdapterStartupBegin(pump));
+  uint32_t nowMs = 10500U;
+  for (uint32_t attempt = 2U; attempt <= ECU_VP37_START_RETRIES + 4U;
+       ++attempt) {
+    // Nothing while the Hall input is not quiet for the interlock.
+    nowMs += 499U;
+    hal_mock_set_millis(nowMs);
+    vp37AdapterService(pump);
+    TEST_ASSERT_EQUAL_size_t(attempt - 1U, s_initCalls);
+    nowMs += ECU_VP37_START_RETRY_MS;
+    hal_mock_set_millis(nowMs);
+    vp37AdapterService(pump);
+    TEST_ASSERT_EQUAL_size_t(attempt, s_initCalls);
+    TEST_ASSERT_FALSE(vp37AdapterControllerReady());
+  }
+
+  // A sensor or the drive interrupting it with the engine still counts.
+  s_initEngineTurns = false;
+  for (uint32_t repeat = 0U; repeat <= ECU_VP37_START_RETRIES; ++repeat) {
+    nowMs += 500U + ECU_VP37_START_RETRY_MS;
+    hal_mock_set_millis(nowMs);
+    vp37AdapterService(pump);
+  }
+  TEST_ASSERT_TRUE(vp37AdapterControllerReady());
+  const VP37AdapterCalInfo info = readCalibration(pump);
+  TEST_ASSERT_EQUAL_INT(VP37_ADAPTER_CAL_STOPPED, info.state);
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_INTERRUPTED, info.result);
+}
+
+void test_startup_hands_over_a_calibrated_pump_and_reports_its_axis(void) {
+  VP37Pump *pump = startUpFixture();
+  static const VP37InitStatus startsLate[] = {VP37_INIT_CALIBRATION_FAILED,
+                                              VP37_INIT_OK};
+  scriptInit(startsLate, COUNTOF(startsLate));
+  const VP37CalibrationReference record = {
+      .restHz = 34700, .topHz = 26500, .fuelTempDeciC = 215};
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_saveCalibrationToKv(&record));
+
+  (void)vp37AdapterStartupBegin(pump);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, s_initLoad);
+  // Between the attempts the status names the record flash holds.
+  const VP37AdapterCalInfo waiting = readCalibration(pump);
+  TEST_ASSERT_EQUAL_INT(VP37_ADAPTER_CAL_CALIBRATING, waiting.state);
+  TEST_ASSERT_TRUE(waiting.stored);
+  hal_mock_advance_millis(ECU_VP37_START_RETRY_MS);
+  vp37AdapterService(pump);
+  TEST_ASSERT_TRUE(vp37AdapterControlOwnsPump(pump));
+  const VP37AdapterCalInfo info = readCalibration(pump);
+  TEST_ASSERT_EQUAL_INT(VP37_ADAPTER_CAL_READY, info.state);
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK, info.result);
+  TEST_ASSERT_EQUAL_UINT8(2U, info.attempts);
+  TEST_ASSERT_TRUE(info.stored);
+  TEST_ASSERT_EQUAL_INT(VP37_CAL_SOURCE_LEARNED, info.source);
+  TEST_ASSERT_EQUAL_INT32(1000, info.min);
+  TEST_ASSERT_EQUAL_INT32(5000, info.middle);
+  TEST_ASSERT_EQUAL_INT32(9000, info.max);
+  TEST_ASSERT_EQUAL_INT32(34700, info.restHz);
+  TEST_ASSERT_EQUAL_INT32(26500, info.topHz);
+  TEST_ASSERT_EQUAL_INT16(215, info.ftDeciC);
+}
+
+void test_status_names_a_reference_saved_by_an_attempt_that_failed(void) {
+  VP37Pump *pump = startUpFixture();
+  static const VP37InitStatus interrupted[] = {
+      VP37_INIT_CALIBRATION_INTERRUPTED};
+  scriptInit(interrupted, COUNTOF(interrupted));
+  s_initSaves = true;
+  TEST_ASSERT_FALSE(readCalibration(pump).stored);
+
+  (void)vp37AdapterStartupBegin(pump);
+  const VP37AdapterCalInfo info = readCalibration(pump);
+  TEST_ASSERT_EQUAL_INT(VP37_ADAPTER_CAL_CALIBRATING, info.state);
+  TEST_ASSERT_TRUE(VP37_hasCalibrationInKv());
+  TEST_ASSERT_TRUE(info.stored);
+}
+
+void test_forced_calibration_takes_the_pump_back_and_ignores_the_record(void) {
+  VP37Pump *pump = startUpFixture();
+  static const VP37InitStatus starts[] = {VP37_INIT_OK};
+  scriptInit(starts, COUNTOF(starts));
+  const VP37CalibrationReference record = {
+      .restHz = 34700, .topHz = 26500, .fuelTempDeciC = 215};
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_saveCalibrationToKv(&record));
+  (void)vp37AdapterStartupBegin(pump);
+  TEST_ASSERT_TRUE(vp37AdapterControlOwnsPump(pump));
+
+  // Refused while the engine turns.
+  hal_mock_advance_millis(100U);
+  RPM_interrupt(getRPMInstance());
+  TEST_ASSERT_EQUAL_INT(HAL_EPERM, vp37AdapterRequestCalibration());
+  TEST_ASSERT_TRUE(vp37AdapterControllerReady());
+  hal_mock_advance_millis(500U);
+
+  TEST_ASSERT_EQUAL_INT(HAL_OK, vp37AdapterRequestCalibration());
+  TEST_ASSERT_EQUAL_INT(HAL_EBUSY, vp37AdapterRequestCalibration());
+  TEST_ASSERT_FALSE(vp37AdapterControllerReady());
+  TEST_ASSERT_EQUAL_INT(VP37_ADAPTER_CAL_CALIBRATING,
+                        readCalibration(pump).state);
+  // Core 0 waits for core 1 to let go.
+  vp37AdapterService(pump);
+  TEST_ASSERT_EQUAL_size_t(1U, s_initCalls);
+
+#if !ECU_FUNCTIONAL_TESTS_ENABLED
+  const unsigned stops = test_stubs_stop_tests_count();
+#endif
+  TEST_ASSERT_FALSE(vp37AdapterControlOwnsPump(pump));
+  TEST_ASSERT_FALSE(pump->vp37Initialized);
+#if !ECU_FUNCTIONAL_TESTS_ENABLED
+  TEST_ASSERT_EQUAL_UINT(stops + 1U, test_stubs_stop_tests_count());
+#endif
+  VP37Status status;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_readStatus(pump, &status));
+  TEST_ASSERT_FALSE(status.initialized);
+  TEST_ASSERT_FALSE(vp37AdapterControlOwnsPump(pump));
+
+  // The first attempt is due at once and does not see the record.
+  vp37AdapterService(pump);
+  TEST_ASSERT_EQUAL_size_t(2U, s_initCalls);
+  TEST_ASSERT_EQUAL_INT(HAL_ENOENT, s_initLoad);
+  TEST_ASSERT_TRUE(vp37AdapterControlOwnsPump(pump));
+  const VP37AdapterCalInfo info = readCalibration(pump);
+  TEST_ASSERT_EQUAL_INT(VP37_ADAPTER_CAL_READY, info.state);
+  TEST_ASSERT_EQUAL_UINT8(1U, info.attempts);
+  TEST_ASSERT_TRUE(info.stored);
+
+  // The next start offers the record again.
+  vp37AdapterResetForTest();
+  vp37AdapterSetInitForTest(scriptedInit);
+  pump->vp37Initialized = false;
+  (void)vp37AdapterStartupBegin(pump);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, s_initLoad);
+}
+
+void test_stop_ends_the_repeats_and_a_forced_run_that_waits(void) {
+  VP37Pump *pump = startUpFixture();
+  static const VP37InitStatus failing[] = {VP37_INIT_CALIBRATION_FAILED};
+  scriptInit(failing, COUNTOF(failing));
+  (void)vp37AdapterStartupBegin(pump);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, vp37AdapterCancelStartup(pump));
+  TEST_ASSERT_TRUE(vp37AdapterControlOwnsPump(pump));
+  TEST_ASSERT_EQUAL_INT(VP37_ADAPTER_CAL_STOPPED, readCalibration(pump).state);
+  hal_mock_advance_millis(10U * ECU_VP37_START_RETRY_MS);
+  vp37AdapterService(pump);
+  TEST_ASSERT_EQUAL_size_t(1U, s_initCalls);
+  // Core 1 controls the pump now: it stops it itself.
+  TEST_ASSERT_EQUAL_INT(HAL_ESTATE, vp37AdapterCancelStartup(pump));
+
+  TEST_ASSERT_EQUAL_INT(HAL_OK, vp37AdapterRequestCalibration());
+  TEST_ASSERT_EQUAL_INT(HAL_OK, vp37AdapterCancelStartup(pump));
+  TEST_ASSERT_FALSE(vp37AdapterControlOwnsPump(pump));
+  vp37AdapterService(pump);
+  TEST_ASSERT_EQUAL_size_t(1U, s_initCalls);
+  TEST_ASSERT_TRUE(vp37AdapterControllerReady());
+  TEST_ASSERT_EQUAL_INT(VP37_ADAPTER_CAL_STOPPED, readCalibration(pump).state);
+}
+
+void test_clear_deletes_the_record_only_with_a_still_engine(void) {
+  VP37Pump *pump = startUpFixture();
+  static const VP37InitStatus starts[] = {VP37_INIT_OK};
+  scriptInit(starts, COUNTOF(starts));
+  const VP37CalibrationReference record = {
+      .restHz = 34700, .topHz = 26500, .fuelTempDeciC = 215};
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_saveCalibrationToKv(&record));
+  (void)vp37AdapterStartupBegin(pump);
+  TEST_ASSERT_TRUE(readCalibration(pump).stored);
+
+  RPM_interrupt(getRPMInstance());
+  TEST_ASSERT_EQUAL_INT(HAL_EPERM, vp37AdapterClearCalibration());
+  TEST_ASSERT_TRUE(VP37_hasCalibrationInKv());
+
+  hal_mock_advance_millis(500U);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, vp37AdapterClearCalibration());
+  TEST_ASSERT_FALSE(VP37_hasCalibrationInKv());
+  // The running pump keeps its axis; only the record is gone.
+  const VP37AdapterCalInfo info = readCalibration(pump);
+  TEST_ASSERT_FALSE(info.stored);
+  TEST_ASSERT_EQUAL_INT(VP37_ADAPTER_CAL_READY, info.state);
+  TEST_ASSERT_EQUAL_INT(VP37_CAL_SOURCE_LEARNED, info.source);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, vp37AdapterClearCalibration());
+}
+
+#if ECU_FUNCTIONAL_TESTS_ENABLED
+void test_forced_calibration_waits_for_tests_and_stops_a_late_one(void) {
+  VP37Pump *pump = startUpFixture();
+  static const VP37InitStatus starts[] = {VP37_INIT_OK};
+  scriptInit(starts, COUNTOF(starts));
+  (void)vp37AdapterStartupBegin(pump);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, startTest(START_TEST_MANUAL));
+  TEST_ASSERT_TRUE(testsRunning());
+  TEST_ASSERT_EQUAL_INT(HAL_EBUSY, vp37AdapterRequestCalibration());
+  TEST_ASSERT_EQUAL_INT(HAL_OK, stopTests());
+  TEST_ASSERT_FALSE(testsRunning());
+
+  // A test that starts after the request is stopped with the pump.
+  TEST_ASSERT_EQUAL_INT(HAL_OK, vp37AdapterRequestCalibration());
+  TEST_ASSERT_EQUAL_INT(HAL_OK, startTest(START_TEST_MANUAL));
+  TEST_ASSERT_FALSE(vp37AdapterControlOwnsPump(pump));
+  TEST_ASSERT_NULL(testsActiveName());
+  TEST_ASSERT_FALSE(testsRunning());
+}
+#endif
+
 void test_vp37_reinitialization_does_not_exhaust_pwm_channels(void) {
   for (unsigned int i = 0; i <= HAL_PWM_FREQ_MAX_CHANNELS; ++i) {
     pwm_init();
@@ -361,5 +706,15 @@ int main(void) {
   RUN_TEST(test_supply_voltage_reads_the_local_divider_regardless_of_the_bus);
   RUN_TEST(test_adjustometer_status_flags_do_not_auto_set_dtc);
   RUN_TEST(test_vp37_reinitialization_does_not_exhaust_pwm_channels);
+  RUN_TEST(test_startup_repeats_a_failed_calibration_twice_then_stops_the_pump);
+  RUN_TEST(test_startup_repeats_interruptions_by_the_engine_without_counting);
+  RUN_TEST(test_startup_hands_over_a_calibrated_pump_and_reports_its_axis);
+  RUN_TEST(test_status_names_a_reference_saved_by_an_attempt_that_failed);
+  RUN_TEST(test_forced_calibration_takes_the_pump_back_and_ignores_the_record);
+  RUN_TEST(test_stop_ends_the_repeats_and_a_forced_run_that_waits);
+  RUN_TEST(test_clear_deletes_the_record_only_with_a_still_engine);
+#if ECU_FUNCTIONAL_TESTS_ENABLED
+  RUN_TEST(test_forced_calibration_waits_for_tests_and_stops_a_late_one);
+#endif
   return UNITY_END();
 }

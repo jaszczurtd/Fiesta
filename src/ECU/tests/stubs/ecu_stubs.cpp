@@ -61,6 +61,19 @@ extern "C" void test_stubs_reset_forwarded_serial(void) {
 
 HAL_WEAK_FUNCTION(const char *, testsActiveName, (void)) { return nullptr; }
 
+HAL_WEAK_FUNCTION(bool, testsRunning, (void)) { return false; }
+
+static unsigned s_stopTestsCount = 0;
+
+HAL_WEAK_FUNCTION(hal_status_t, stopTests, (void)) {
+  s_stopTestsCount++;
+  return HAL_EUNSUPPORTED;
+}
+
+extern "C" unsigned test_stubs_stop_tests_count(void) {
+  return s_stopTestsCount;
+}
+
 HAL_WEAK_FUNCTION(uint32_t, testsCyclicDelayMs, (void)) { return 0u; }
 
 // Without tests.c the configurator service gets no test operations, the same

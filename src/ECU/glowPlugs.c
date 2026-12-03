@@ -106,6 +106,8 @@ void glowPlugs_process(glowPlugs *self) {
       if (self->glowPlugsTime > 0) {
         glowPlugs_enableGlowPlugs(self, true);
         self->warmAfterStart = true;
+        // The afterglow counts from now, not from the end of the preglow.
+        self->lastSecond = hal_get_seconds();
       }
     }
   }
@@ -128,9 +130,14 @@ void glowPlugs_process(glowPlugs *self) {
   }
 
   if (self->glowPlugsTime >= 0) {
-    if (hal_get_seconds() != self->lastSecond) {
-      self->lastSecond = hal_get_seconds();
-
+    // Count every second since the previous pass: a pass that blocked this
+    // core (the VP37 start-up calibration takes seconds) must not stretch the
+    // heating by the seconds it did not observe.
+    const unsigned long nowSecond = hal_get_seconds();
+    unsigned long elapsed = nowSecond - self->lastSecond;
+    self->lastSecond = nowSecond;
+    while ((elapsed > 0UL) && (self->glowPlugsTime >= 0)) {
+      elapsed--;
       if (self->glowPlugsTime-- <= 0) {
         glowPlugs_enableGlowPlugs(self, false);
 

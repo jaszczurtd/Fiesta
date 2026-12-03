@@ -217,6 +217,42 @@ wynosi 0, gdy wszystkie zakończone testy zwracają `done` lub `ok`, a w innych
 przypadkach 6. [Zasady testów](../common/scDefinitions/PROTOCOL.pl.md#testy-funkcjonalne)
 opisują blokady, testy dostępne tylko w konsoli i świeżość statusu.
 
+## Kasowanie i powtarzanie kalibracji VP37
+
+Strona ECU ma też podkartę **Kalibracja VP37**. Pokazuje, czy pompa pracuje
+ze skalibrowanym skokiem, wynik ostatniej próby przy starcie, skąd pochodzi
+używany skok, jego MIN, MID i MAX oraz to, czy flash przechowuje referencję
+na następny start. Położenia to częstotliwości Adjustometera poniżej jego
+baseline, w Hz. Panel odświeża się co sekundę, gdy jest widoczny. Firmware
+bez tych poleceń pokazuje w tym miejscu komunikat.
+
+Kalibracją sterują dwa przyciski. Każdy najpierw prosi o potwierdzenie,
+a oba wymagają zatrzymanego silnika:
+
+- **Kasuj zapisane min/mid/max** usuwa zapisaną referencję. Pompa dalej
+  pracuje ze swoim skokiem, a następny start zmierzy nowy.
+- **Wymuś kalibrację** zatrzymuje pompę i od razu uruchamia pełną kalibrację.
+  ECU zapisuje nową referencję, gdy tylko dwa przejazdy się zgadzają. Gdy
+  przebieg podda się wcześniej, stara referencja zostaje we flashu; tak czy
+  inaczej napęd nastawnika pozostaje wyłączony do następnej wymuszonej
+  kalibracji albo startu.
+
+W trakcie przejazdów ECU nie odpowiada, więc okno może na chwilę przystanąć,
+gdy odpytanie trafi na przejazd. Panel pokazuje wtedy, że czeka, a wynik
+wyświetla, gdy ECU znów odpowie. ECU odrzuca wymuszoną kalibrację, gdy inna
+już trwa albo czeka na powtórzenie, oraz w czasie testu funkcjonalnego.
+
+```bash
+./build/serial-configurator-cli vp37-cal-status --module ECU
+./build/serial-configurator-cli vp37-cal-clear --module ECU
+./build/serial-configurator-cli vp37-cal-run --module ECU
+```
+
+`vp37-cal-run` czeka, aż ECU poda, jak skończyła się kalibracja. Kończy się
+kodem 0 tylko wtedy, gdy pompa pracuje skalibrowana, w innym przypadku kodem 6.
+[Kalibracja VP37](../common/scDefinitions/PROTOCOL.pl.md#kalibracja-vp37)
+opisuje odpowiedzi i odmowy.
+
 ## Testy
 
 ```bash
@@ -227,10 +263,12 @@ ctest --test-dir build -N
 Pierwsze polecenie buduje i uruchamia testy; drugie tylko wyświetla listę.
 Zakres obejmuje wybór urządzenia, wykrywanie, ramki i odpowiedzi,
 uwierzytelnianie/kryptografię, manifesty, transakcje parametrów, GPS, testy
-funkcjonalne, terminy odpowiedzi i odtwarzanie sesji po `HELLO_REQUIRED`.
+funkcjonalne, kalibrację VP37, terminy odpowiedzi i odtwarzanie sesji po
+`HELLO_REQUIRED`.
 Testy wgrywania używają mocka transportu i tymczasowych katalogów BOOTSEL/by-id;
 nie potwierdzają wgrywania przez fizyczne USB. GTK dodaje testy paska postępu,
-karty Tests, bieżących pomiarów Clocks, formularza daty i godziny RTC_Clock,
+kart Tests i Kalibracja VP37, bieżących pomiarów Clocks, formularza daty
+i godziny RTC_Clock,
 końca sesji przy zamknięciu okna i dwukliku na module, także w locale C
 i polskim.
 Skrypt desktopowy, pełna bramka i CI używają tego samego runnera ekranu,
@@ -265,11 +303,11 @@ VS Code (`~/.config/Code/User/keybindings.json` w Linuksie).
 
 `src/ui/main.c` wywołuje `sc_app_run()`, a `sc_app.c` tworzy okno.
 `sc_detection.c` wykrywa urządzenia w tle, `sc_module_details.c` rysuje
-szczegóły, a `sc_flash_tab.c`, `sc_values_tab.c`, `sc_map_tab.c`
-i `sc_tests_tab.c` implementują odpowiednie widoki.
+szczegóły, a `sc_flash_tab.c`, `sc_values_tab.c`, `sc_map_tab.c`,
+`sc_tests_tab.c` i `sc_vp37_cal_tab.c` implementują odpowiednie widoki.
 
 `src/core/sc_core.c` koordynuje wykrywanie i sesje. `sc_transport.c` obsługuje
-porty POSIX. `sc_flash.c`, `sc_manifest.c`, `sc_gps.c` i `sc_tests.c`
-implementują odpowiednie operacje, a `sc_text.c` i `sc_time.c` współdzielone
+porty POSIX. `sc_flash.c`, `sc_manifest.c`, `sc_gps.c`, `sc_tests.c`
+i `sc_vp37_cal.c` implementują odpowiednie operacje, a `sc_text.c` i `sc_time.c` współdzielone
 funkcje tekstowe i czasowe. `src/cli/sc_cli_main.c` kieruje polecenia do
 sąsiednich modułów obsługi poleceń, wyboru urządzenia i formatowania wyników.

@@ -131,6 +131,16 @@ extern "C" {
 /* How long a started test may take to show up in the status reply. */
 #define SC_TESTS_START_TIMEOUT_MS 2000u
 
+/* ── VP37 calibration ─────────────────────────────────────────────── */
+
+/* Status poll cadence while the ECU calibrates. Each attempt blocks its
+ * replies for a few seconds, so a faster poll only stacks up timeouts. */
+#define SC_VP37_CAL_POLL_INTERVAL_MS 1000u
+/* Longest wait for a forced calibration to settle: three attempts of up to
+ * about 12 s of sweeps and 8 s of baseline wait each, a second between them,
+ * and the transport retries of the polls that hit an attempt. */
+#define SC_VP37_CAL_WAIT_TIMEOUT_MS 90000u
+
 /* ── Flash-tab progress tuning ────────────────────────────────────── */
 
 /* UI timer step for synthetic progress creep during long non-copy phases. */

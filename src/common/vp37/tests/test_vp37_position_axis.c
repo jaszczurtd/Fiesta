@@ -4,7 +4,10 @@
  * the actuator: during calibration the position follows the command, later
  * the test places it. Built twice, with the fuel-temperature correction on
  * and off. */
+#include "vp37_internal.h"
 #include "vp37_pump_setup.h"
+#include <hal/storage/hal_eeprom.h>
+#include <hal/storage/hal_kv.h>
 #include <hal/usb/hal_usb.h>
 #include <math.h>
 #include <stdlib.h>
@@ -41,9 +44,23 @@ static struct {
   bool extension;
   bool tornExtension;
   int16_t chipTempDeciC;
+  uint32_t baselineHz;
+  uint32_t sweeps;
+  uint32_t denyAtSweep;
+  int32_t sweepOffset[3];
+  uint32_t returnedAtMs;
+  int32_t returnOffset;
 } board;
 
-static void writeQuantity(int32_t value) { board.lastPwm = value; }
+static void writeQuantity(int32_t value) {
+  if ((value > 0) && (board.lastPwm == 0)) {
+    ++board.sweeps;
+  }
+  if ((value == 0) && (board.lastPwm > 0)) {
+    board.returnedAtMs = hal_millis();
+  }
+  board.lastPwm = value;
+}
 static void writeTiming(int32_t value) { (void)value; }
 static void enableDrive(bool enabled) { board.driveEnabled = enabled; }
 static bool driveEnabled(void) { return board.driveEnabled; }
@@ -56,14 +73,22 @@ static hal_status_t transfer(uint8_t reg, uint8_t *out, size_t length) {
     return HAL_EBUS;
   }
   const bool atTop = board.followCommand && (board.lastPwm > 0);
-  const int32_t position =
+  int32_t position =
       board.followCommand ? (atTop ? board.top : board.rest) : board.position;
+  if (atTop && (board.sweeps <= COUNTOF(board.sweepOffset))) {
+    position += board.sweepOffset[board.sweeps - 1U];
+  }
+  if (board.followCommand && !atTop && (board.sweeps != 0U) &&
+      !hal_elapsed_u32(hal_millis(), board.returnedAtMs,
+                       VP37_CALIBRATION_MIN_SETTLE_MS + 1U)) {
+    position += board.returnOffset;
+  }
   const int32_t magnitude = (position < 0) ? -position : position;
   adjustometer_feedback_t sample = {0};
-  sample.baselineHz = AXIS_BASELINE_HZ;
+  sample.baselineHz = board.baselineHz;
   sample.filteredHz = board.signalDropped
                           ? 0U
-                          : (uint32_t)((int32_t)AXIS_BASELINE_HZ - position);
+                          : (uint32_t)((int32_t)board.baselineHz - position);
   sample.rawHz = sample.filteredHz;
   sample.pulseHz = (int16_t)((magnitude <= AXIS_ZERO_HOLD_HZ) ? 0 : magnitude);
   sample.voltage = 140U;
@@ -101,10 +126,45 @@ static const VP37Callbacks callbacks = {
     .adjustometerTransfer = transfer,
 };
 
+static struct {
+  VP37CalibrationReference reference;
+  hal_status_t loadStatus;
+  hal_status_t saveStatus;
+  uint32_t saves;
+} calibration;
+
+static hal_status_t loadCalibration(VP37CalibrationReference *reference) {
+  *reference = calibration.reference;
+  return calibration.loadStatus;
+}
+
+static hal_status_t saveCalibration(const VP37CalibrationReference *reference) {
+  TEST_ASSERT_EQUAL_INT(0, board.lastPwm);
+  TEST_ASSERT_FALSE(board.driveEnabled);
+  calibration.reference = *reference;
+  ++calibration.saves;
+  return calibration.saveStatus;
+}
+
+static bool calibrationAllowed(void) {
+  return board.sweeps < board.denyAtSweep;
+}
+
+static const VP37CalibrationStorage calibrationStorage = {
+    .load = loadCalibration,
+    .save = saveCalibration,
+    .allowed = calibrationAllowed,
+};
+
 void setUp(void) {
   fiesta_test_set_millis(0U);
   memset(&board, 0, sizeof(board));
   memset(&pump, 0, sizeof(pump));
+  memset(&calibration, 0, sizeof(calibration));
+  board.baselineHz = AXIS_BASELINE_HZ;
+  board.denyAtSweep = UINT32_MAX;
+  calibration.loadStatus = HAL_ENOENT;
+  calibration.saveStatus = HAL_OK;
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setCallbacks(&pump, &callbacks));
   const float ratio = ((float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_HIGH_OHMS +
                        (float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_LOW_OHMS) /
@@ -113,18 +173,256 @@ void setUp(void) {
                          (int)(14.0f / ratio * 4095.0f / 3.3f + 0.5f));
 }
 
-void tearDown(void) {
 #if VP37_TELEMETRY_ENABLED
+static uint32_t takeCalibrationTraces(void) {
   VP37CalibrationSample sample;
   VP37CalibrationResult result;
-  while (VP37_readCalibrationTrace(&sample) == HAL_OK) {
+  uint32_t traces = 0U;
+  uint32_t samples = 0U;
+  for (;;) {
+    while (VP37_readCalibrationTrace(&sample) == HAL_OK) {
+      samples++;
+    }
+    if (VP37_takeCalibrationResult(&result) != HAL_OK) {
+      return traces;
+    }
+    TEST_ASSERT_EQUAL_UINT32(samples, result.samples);
+    traces++;
+    samples = 0U;
   }
-  (void)VP37_takeCalibrationResult(&result);
+}
+
+static VP37CalibrationResult takeCalibrationWindows(uint8_t expected) {
+  VP37CalibrationSample sample;
+  VP37CalibrationResult result;
+  uint8_t phases = 0U;
+  uint32_t samples = 0U;
+  while (VP37_readCalibrationTrace(&sample) == HAL_OK) {
+    TEST_ASSERT_LESS_OR_EQUAL_UINT8(VP37_CAL_PHASE_RETURN, sample.phase);
+    phases |= (uint8_t)(1U << sample.phase);
+    ++samples;
+  }
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_takeCalibrationResult(&result));
+  TEST_ASSERT_EQUAL_UINT8(expected, phases);
+  TEST_ASSERT_EQUAL_UINT32(samples, result.samples);
+  TEST_ASSERT_FALSE(result.overflow);
+  return result;
+}
+#endif
+
+void tearDown(void) {
+#if VP37_TELEMETRY_ENABLED
+  (void)takeCalibrationTraces();
 #endif
   if (pump.pid.controller != NULL) {
     hal_pid_controller_destroy(pump.pid.controller);
     pump.pid.controller = NULL;
   }
+}
+
+static void configureCalibrationStand(void) {
+  board.followCommand = true;
+  board.rest = -130;
+  board.top = 8000;
+  board.restFuelTempC = 26;
+  board.topFuelTempC = 26;
+}
+
+static void
+test_learn_reference_and_reuse_with_new_baseline_and_temperature(void) {
+  configureCalibrationStand();
+  board.sweepOffset[1] = 4;
+  board.returnOffset = 7;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(2U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(1U, calibration.saves);
+  TEST_ASSERT_EQUAL_INT32((int32_t)AXIS_BASELINE_HZ + 130,
+                          calibration.reference.restHz);
+  TEST_ASSERT_EQUAL_INT32((int32_t)AXIS_BASELINE_HZ - 8002,
+                          calibration.reference.topHz);
+  TEST_ASSERT_EQUAL_INT16(260, calibration.reference.fuelTempDeciC);
+  TEST_ASSERT_EQUAL_INT32(-123, pump.feedback.adjustMin);
+  TEST_ASSERT_EQUAL_INT32(8009, pump.feedback.adjustMax);
+#if VP37_TELEMETRY_ENABLED
+  const uint8_t startupPhase = 1U << VP37_CAL_PHASE_START;
+  const uint8_t sweepPhases = (1U << VP37_CAL_PHASE_MIN) |
+                              (1U << VP37_CAL_PHASE_MAX) |
+                              (1U << VP37_CAL_PHASE_RETURN);
+  const VP37CalibrationResult check = takeCalibrationWindows(startupPhase);
+  TEST_ASSERT_TRUE(check.startupCheck);
+  TEST_ASSERT_TRUE(check.restSettled);
+  TEST_ASSERT_EQUAL_INT(VP37_CAL_SOURCE_NONE, check.axisSource);
+  const VP37CalibrationResult first = takeCalibrationWindows(sweepPhases);
+  TEST_ASSERT_EQUAL_INT32(8000, first.maximum);
+  const VP37CalibrationResult learned = takeCalibrationWindows(sweepPhases);
+  TEST_ASSERT_EQUAL_INT32(-130, learned.minimum);
+  TEST_ASSERT_EQUAL_INT32(8004, learned.maximum);
+  TEST_ASSERT_TRUE(learned.restSettled);
+  TEST_ASSERT_EQUAL_INT(VP37_CAL_SOURCE_LEARNED, learned.axisSource);
+  TEST_ASSERT_EQUAL_INT32(learned.restPosition, learned.axisMin);
+  TEST_ASSERT_EQUAL_INT32(8009, learned.axisMax);
+  TEST_ASSERT_EQUAL_INT32(calibration.reference.topHz, learned.referenceTopHz);
+#endif
+
+  VP37_stop(&pump);
+  calibration.loadStatus = HAL_OK;
+  board.baselineHz += 100U;
+  board.rest = -14;
+  board.restFuelTempC = 27;
+  board.sweeps = 0U;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(1U, calibration.saves);
+  TEST_ASSERT_EQUAL_INT32(-14, pump.feedback.adjustMin);
+  TEST_ASSERT_EQUAL_INT32(8111, pump.feedback.adjustMax);
+  TEST_ASSERT_EQUAL_INT16(270, pump.feedback.calibrationFtDeciC);
+  TEST_ASSERT_EQUAL_INT16(0, pump.feedback.limitCorrectionMin);
+  TEST_ASSERT_EQUAL_INT16(0, pump.feedback.limitCorrectionMax);
+#if VP37_TELEMETRY_ENABLED
+  const VP37CalibrationResult reused = takeCalibrationWindows(startupPhase);
+  TEST_ASSERT_EQUAL_INT(VP37_CAL_SOURCE_REUSED, reused.axisSource);
+  TEST_ASSERT_EQUAL_INT32(-14, reused.restPosition);
+  TEST_ASSERT_EQUAL_INT32(8111, reused.axisMax);
+  TEST_ASSERT_EQUAL_INT32(calibration.reference.restHz, reused.referenceRestHz);
+  TEST_ASSERT_EQUAL_INT16(260, reused.referenceFtDeciC);
+  TEST_ASSERT_EQUAL_UINT32(0U, takeCalibrationTraces());
+#endif
+}
+
+static void test_mismatched_reference_uses_third_sweep_as_tie_breaker(void) {
+  configureCalibrationStand();
+  calibration.loadStatus = HAL_OK;
+  calibration.reference = (VP37CalibrationReference){
+      .restHz = (int32_t)AXIS_BASELINE_HZ + 350,
+      .topHz = (int32_t)AXIS_BASELINE_HZ - 7780,
+      .fuelTempDeciC = 260,
+  };
+  board.sweepOffset[1] = -150;
+  board.sweepOffset[2] = 20;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(3U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(1U, calibration.saves);
+  TEST_ASSERT_EQUAL_INT32(8010, pump.feedback.adjustMax);
+#if VP37_TELEMETRY_ENABLED
+  TEST_ASSERT_EQUAL_UINT32(4U, takeCalibrationTraces());
+#endif
+}
+
+static void test_no_reference_saved_after_inconsistent_sweeps(void) {
+  configureCalibrationStand();
+  board.sweepOffset[1] = -150;
+  board.sweepOffset[2] = 150;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_FAILED,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(3U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
+  TEST_ASSERT_EQUAL_INT(0, board.lastPwm);
+  TEST_ASSERT_FALSE(board.driveEnabled);
+  TEST_ASSERT_FALSE(VP37_isReady(&pump));
+}
+
+static void test_calibration_aborts_when_permission_is_lost(void) {
+  configureCalibrationStand();
+  board.denyAtSweep = 1U;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_INTERRUPTED,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(1U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
+  TEST_ASSERT_EQUAL_INT(0, board.lastPwm);
+  TEST_ASSERT_FALSE(board.driveEnabled);
+}
+
+static void
+test_unreliable_fuel_temperature_uses_measured_axis_without_save(void) {
+  configureCalibrationStand();
+  board.status = ADJ_STATUS_FUEL_TEMP_BROKEN;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(1U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
+  TEST_ASSERT_FALSE(pump.feedback.calibrationFtValid);
+}
+
+static void test_cold_start_learns_and_uses_the_flash_record_passively(void) {
+  const VP37CalibrationStorage kv = {
+      .load = VP37_loadCalibrationFromKv,
+      .save = VP37_saveCalibrationToKv,
+      .allowed = calibrationAllowed,
+  };
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_eeprom_init(HAL_EEPROM_FLASH, 8192U, 0U));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_kv_init_ex(0U, 8192U));
+  configureCalibrationStand();
+  board.restFuelTempC = -8;
+  board.topFuelTempC = -8;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK, VP37_initWithCalibration(&pump, &kv));
+  TEST_ASSERT_EQUAL_UINT32(2U, board.sweeps);
+  VP37CalibrationReference record;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, kv.load(&record));
+  TEST_ASSERT_EQUAL_INT16(-80, record.fuelTempDeciC);
+  VP37_stop(&pump);
+#if VP37_TELEMETRY_ENABLED
+  TEST_ASSERT_EQUAL_UINT32(3U, takeCalibrationTraces());
+#endif
+  // Reload the store and change the Adjustometer boot baseline. A retained
+  // reference only needs a passive MIN, even when a sweep is prohibited.
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_kv_init_ex(0U, 8192U));
+  board.baselineHz += 100U;
+  board.rest += 100;
+  board.denyAtSweep = 0U;
+  board.sweeps = 0U;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK, VP37_initWithCalibration(&pump, &kv));
+  TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
+  TEST_ASSERT_EQUAL_INT32(-30, pump.feedback.adjustMin);
+  TEST_ASSERT_EQUAL_INT32(8100, pump.feedback.adjustMax);
+
+  VP37_stop(&pump);
+  board.restFuelTempC = -2;
+  board.rest += 97; // An extrapolated model would accept this MIN.
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_INTERRUPTED,
+                        VP37_initWithCalibration(&pump, &kv));
+  TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
+  TEST_ASSERT_FALSE(board.driveEnabled);
+  TEST_ASSERT_EQUAL_INT(0, board.lastPwm);
+
+#if VP37_TELEMETRY_ENABLED
+  (void)takeCalibrationTraces();
+#endif
+  // The same controller can recover at the new temperature when RPM stops.
+  board.denyAtSweep = UINT32_MAX;
+  board.topFuelTempC = -2;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK, VP37_initWithCalibration(&pump, &kv));
+  TEST_ASSERT_EQUAL_UINT32(2U, board.sweeps);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, kv.load(&record));
+  TEST_ASSERT_EQUAL_INT16(-20, record.fuelTempDeciC);
+
+  VP37_stop(&pump);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_clearCalibrationFromKv());
+  TEST_ASSERT_EQUAL_INT(HAL_OK, hal_kv_init_ex(0U, 8192U));
+  TEST_ASSERT_EQUAL_INT(HAL_ENOENT, kv.load(&record));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_clearCalibrationFromKv());
+}
+
+static void test_failed_reference_write_keeps_current_calibration(void) {
+  configureCalibrationStand();
+  calibration.saveStatus = HAL_EIO;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(2U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(1U, calibration.saves);
+  TEST_ASSERT_TRUE(VP37_isReady(&pump));
+}
+
+static void test_bad_supply_keeps_calibration_passive(void) {
+  configureCalibrationStand();
+  board.status = ADJ_STATUS_VOLTAGE_BAD;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_INTERRUPTED,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
+  TEST_ASSERT_FALSE(board.driveEnabled);
 }
 
 /* Start the pump against an actuator that rests at @p rest and reaches @p top
@@ -141,6 +439,42 @@ static void startPump(int32_t rest, int32_t top, int16_t restFuelTempC,
   board.followCommand = false;
   board.position = rest;
   board.fuelTempC = topFuelTempC;
+}
+
+static void
+test_normalized_scale_spans_the_axis_and_respects_demand_limit(void) {
+  uint16_t value = 0U;
+  TEST_ASSERT_EQUAL_INT(HAL_ENOENT, VP37_readPositionNormalized(&pump, &value));
+  startPump(-130, 8000, 26, 26, 0);
+  board.position = -500;
+  TEST_ASSERT_TRUE(VP37_updateAdjustometerPosition(&pump));
+  VP37_publish(&pump);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_readPositionNormalized(&pump, &value));
+  TEST_ASSERT_EQUAL_UINT16(0U, value);
+  board.position = 3935;
+  TEST_ASSERT_TRUE(VP37_updateAdjustometerPosition(&pump));
+  VP37_publish(&pump);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_readPositionNormalized(&pump, &value));
+  TEST_ASSERT_EQUAL_UINT16(2048U, value);
+  board.position = 9000;
+  TEST_ASSERT_TRUE(VP37_updateAdjustometerPosition(&pump));
+  VP37_publish(&pump);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_readPositionNormalized(&pump, &value));
+  TEST_ASSERT_EQUAL_UINT16(VP37_POSITION_NORMALIZED_MAX, value);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandNormalized(&pump, 2048U));
+  TEST_ASSERT_EQUAL_INT32(3935, pump.demand.target);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandNormalized(&pump, 4096U));
+  TEST_ASSERT_EQUAL_INT32(VP37_getPositionDemandMaxValue(&pump),
+                          pump.demand.target);
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, VP37_setPositionDemandNormalized(
+                  &pump, VP37_getPositionDemandLimitNormalized(&pump)));
+  TEST_ASSERT_EQUAL_INT32(VP37_getPositionDemandMaxValue(&pump),
+                          pump.demand.target);
+  TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
+                        VP37_setPositionDemandNormalized(&pump, 4097U));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandNormalized(&pump, 0U));
+  TEST_ASSERT_EQUAL_INT32(-130, pump.demand.target);
 }
 
 static void step(void) {
@@ -634,6 +968,20 @@ static void test_counts_demand_keeps_its_counts_as_the_limits_move(void) {
   TEST_ASSERT_EQUAL_INT32(clamped, pump.demand.target);
   TEST_ASSERT_GREATER_THAN_FLOAT(0.0f, pump.demand.requestedPercent);
 }
+static void
+test_normalized_demand_follows_the_full_axis_as_temperature_moves(void) {
+  startPump(-130, 8000, 25, 25, ADJ_STATUS_OK);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandNormalized(&pump, 2048U));
+  const int32_t before = pump.demand.target;
+  const uint32_t changedMs = pump.demand.targetChangedMs;
+  board.fuelTempC = 35;
+  track(2000U);
+  const int32_t width = pump.feedback.adjustMax - pump.feedback.adjustMin;
+  TEST_ASSERT_GREATER_THAN_INT32(before, pump.demand.target);
+  TEST_ASSERT_EQUAL_INT32(pump.feedback.adjustMin + ((width + 1) / 2),
+                          pump.demand.target);
+  TEST_ASSERT_EQUAL_UINT32(changedMs, pump.demand.targetChangedMs);
+}
 #else
 static void test_limits_stay_calibrated_with_the_correction_off(void) {
   startResting();
@@ -701,6 +1049,15 @@ int main(void) {
   RUN_TEST(test_signal_loss_still_stops_the_running_pump);
   RUN_TEST(test_full_diagnostic_queue_cannot_delay_the_signal_loss_stop);
   RUN_TEST(test_calibration_keeps_a_rest_above_the_baseline_below_zero);
+  RUN_TEST(test_learn_reference_and_reuse_with_new_baseline_and_temperature);
+  RUN_TEST(test_mismatched_reference_uses_third_sweep_as_tie_breaker);
+  RUN_TEST(test_no_reference_saved_after_inconsistent_sweeps);
+  RUN_TEST(test_calibration_aborts_when_permission_is_lost);
+  RUN_TEST(test_unreliable_fuel_temperature_uses_measured_axis_without_save);
+  RUN_TEST(test_cold_start_learns_and_uses_the_flash_record_passively);
+  RUN_TEST(test_failed_reference_write_keeps_current_calibration);
+  RUN_TEST(test_bad_supply_keeps_calibration_passive);
+  RUN_TEST(test_normalized_scale_spans_the_axis_and_respects_demand_limit);
   RUN_TEST(test_calibration_takes_the_mean_fuel_temperature_of_both_ends);
   RUN_TEST(test_calibration_with_a_broken_fuel_sensor_has_no_reference);
   RUN_TEST(test_calibration_accepts_a_stroke_centred_below_zero);
@@ -715,6 +1072,7 @@ int main(void) {
   RUN_TEST(test_limit_filter_freezes_on_a_broken_sensor_and_restarts);
   RUN_TEST(test_percent_demand_keeps_its_place_as_the_limits_move);
   RUN_TEST(test_counts_demand_keeps_its_counts_as_the_limits_move);
+  RUN_TEST(test_normalized_demand_follows_the_full_axis_as_temperature_moves);
 #else
   RUN_TEST(test_limits_stay_calibrated_with_the_correction_off);
 #endif

@@ -84,6 +84,11 @@ typedef struct {
  */
 hal_status_t RPM_init(RPM *self);
 
+#ifdef VP37
+/** @brief Startup sweep interlock: armed input, quiet for at least 500 ms. */
+bool RPM_calibrationAllowed(void);
+#endif
+
 /**
  * @brief Update RPM value and optional non-VP37 idle-control logic.
  * @param self RPM controller instance to process.

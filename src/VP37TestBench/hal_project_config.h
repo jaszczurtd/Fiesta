@@ -18,6 +18,13 @@
 #define HAL_DISPLAY_ST7796S
 #define HAL_ENABLE_PWM_FREQ /* quantity and timing actuators      */
 #define HAL_ENABLE_ADC_SCAN /* shunt, demand pot and supply scan  */
+#define HAL_ENABLE_KV
+/* The pump reference is the sole key. Two flash sectors form the KV banks. */
+#ifndef HAL_RP_FLASH_EEPROM_SIZE
+#define HAL_RP_FLASH_EEPROM_SIZE 8192
+#endif
+#define HAL_KV_MAX_BANK_SIZE (HAL_RP_FLASH_EEPROM_SIZE / 2u)
+#define HAL_KV_MAX_KEYS 1u
 // cppcheck-suppress misra-c2012-2.5 ; DR-013: build-system macro
 #define HAL_ENABLE_APP_TASK1
 

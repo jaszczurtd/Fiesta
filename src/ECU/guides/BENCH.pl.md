@@ -14,9 +14,16 @@ Polecenia wysyła konsola właściciela portu. Nie otwieraj dodatkowego monitora
 | Odczytać dostępne testy i parametry | `list`, `params` | Odczyt bez uruchamiania testu. |
 | Włączyć nadzór sesji konsoli | `watch <ms>` | 1000-600000 ms; każda linia odnawia czas. Po restarcie nadzór jest wyłączony. |
 | Zakończyć test | `stop` | Zakończenie testu i zwolnienie jego wyjść; ECU zeruje żądanie testu. |
-| Zatrzymać napęd VP37 | `X` | Zatrzymuje pompę; ponowna inicjalizacja wymaga restartu ECU. |
+| Zatrzymać napęd VP37 | `X` | Zatrzymuje pompę, a podczas kalibracji startowej także jej powtórki. Pompa stoi do następnego startu albo wymuszonej kalibracji. |
+| Skasować zapisaną referencję VP37 | `calclear` | Najpierw zatrzymaj sygnał RPM. Pracująca pompa zachowuje skok; następny start albo wymuszona kalibracja z SerialConfiguratora zmierzy go od nowa. |
 | Zadać pozycję spoczynkową | `S0` | Regulator dalej pracuje i może zapisywać kroki przy zerowym żądaniu. |
 | Zapisać pełny przebieg | `B2`, potem `B0` | Początek i koniec strumienia; odbierz końcowy rekord i sprawdź kompletność. |
+
+Gdy ECU kalibruje skok (przy starcie, między powtórkami albo w wymuszonej
+kalibracji), rdzeń sterujący nie trzyma pompy. Konsola odrzuca wtedy
+polecenia testów komunikatem `Test command refused: the controller does not
+hold the output`; `help`, `list`, `params`, `X` i `calclear` działają dalej.
+Testy konfiguratora dostają w tym czasie `SC_NOT_READY BUSY`.
 
 ## Czytanie nastaw
 
@@ -125,28 +132,49 @@ mechanicznej; postoje u góry i ruch wymagają walidacji sprzętowej.
 
 `min` i `max` w `VP37 CFG` to obowiązujące granice skoku po korekcie
 temperatury paliwa opisanej w [opisie sterowania](CONTROL.pl.md#skalibrowany-skok-i-temperatura-paliwa).
-`calmin` i `calmax` podają końce zmierzone w kalibracji, `calft` jej
-temperaturę odniesienia w °C (ma znaczenie przy `calftok:1`), `ftf`
+`calmin` i `calmax` podają granice osi przy `calft` w °C (pole ma znaczenie
+przy `calftok:1`). `calsrc` przyjmuje `measured` dla osi z jednego
+przejazdu, `learned` dla uśrednionej referencji osadzonej w zmierzonym
+punkcie powrotu oraz `reused` dla referencji z flasha osadzonej w
+zmierzonym punkcie startowym. `refrest` i `reftop` podają częstotliwości
+referencji w Hz, a `refft10` ich temperaturę paliwa w dziesiątych stopnia.
+Przy `measured` te trzy pola mają wartość zero. `ftf` podaje
 przefiltrowaną temperaturę paliwa, za którą podąża korekta, w °C, a `mincor`
 i `maxcor` obowiązujące korekty w Hz. `ftlim:1` oznacza, że obraz podąża
 za temperaturą paliwa; przy `ftlim:0` obie korekty pozostają zerowe.
 Położenia w Hz (`tar`, `des`, `adj` i granice) mają znak.
 
+BENCH ECU uruchamia [tę samą kalibrację](CONTROL.pl.md#start-z-zapisaną-kalibracją)
+co obraz samochodowy. Aby nagrać pełną kalibrację, zatrzymaj sygnał RPM,
+wyślij `S0`, `stop`, `X` i `calclear`, potwierdź `VP37 calclear: HAL_OK`
+i nagraj restart ECU. ECU zmierzy skok z aktywną blokadą Halla. Użyj
+tej procedury po regulacji pompy lub gdy nagranie wymaga świeżego MAX.
+
 ## Zapis kalibracji i przebiegu
 
-Podczas kalibracji startowej obraz BENCH używa tej samej pamięci do zapisu
-każdej próbki kwalifikującej MIN/MAX. Po połączeniu USB linie `VP37 CAL`
-przekazują położenie ze znakiem, którego używa estymator (`adj`, baseline minus
+Obraz BENCH zachowuje wszystkie próbki z okien startu, MIN, MAX i powrotu.
+Po połączeniu USB linie `VP37 CAL` przekazują próbki MIN i MAX, a
+`VP37 CAL REFERENCE` próbki `phase:START` i `phase:RETURN`. Linie podają
+położenie ze znakiem, którego używa estymator (`adj`, baseline minus
 częstotliwość filtrowana), częstotliwość surową i filtrowaną, baseline, numer
 próbki, oba zegary, świeżość, status, zadane PWM, napięcie w 0,1 V,
 temperaturę paliwa w stopniach C oraz wartość bezwzględną z podtrzymaniem
-zera publikowaną przez Adjustometer (`p`). `VP37 CAL END` podaje liczbę
-próbek, zmierzone końce (zero dla końca, który się nie ustalił, więc czytaj
+zera publikowaną przez Adjustometer (`p`). Każde `VP37 CAL END` podaje
+liczbę próbek MIN/MAX, zmierzone końce (zero dla końca, który się nie ustalił, więc czytaj
 `minok` i `maxok`), poprawność wyniku, ewentualne przepełnienie bufora
-i temperaturę odniesienia (`calft`, `calftok`). Parametry okna estymatora
-i timeoutu definiuje `vp37_config.h`. Zwykły strumień `VP37 C` pokazuje powrót
-do spoczynku po kalibracji; kalibracja nie próbkuje prądu. Zwykły zapis śladu
-RAM pozostaje zajęty do zakończenia tego eksportu.
+i temperaturę przejazdu (`calft`, `calftok`). `rest_samples`, `restok`,
+`rest` i `return_end` opisują okno powrotu. `VP37 CAL REFERENCE END`
+podsumowuje pasywne okno startowe. Oba rekordy końcowe podają `calsrc`,
+zainstalowaną oś `axismin`, `axismid`, `axismax` i wartości referencji po
+wybraniu osi. `calsrc:none` oznacza, że okno nie dało ostatecznej osi.
+Do rejestru zmierzonych skoków używaj MIN i MAX z `VP37 CAL END`.
+`CFG` z `calsrc:reused` opisuje restart z tą samą referencją.
+
+Parametry okien i timeoutu definiuje `vp37_config.h`. Kalibracja zapisuje
+położenie i napięcie zasilania. Pozostałe tryby nagrywania korzystają z
+tej samej pamięci i są dostępne po wysłaniu eksportu kalibracji.
+Ponowna próba startu zachowuje własne próbki. Gdy zastępuje częściowo
+wysłany eksport, konsola zgłasza `VP37 CAL REFERENCE interrupted:startup_retry`.
 
 Do metryk całego przebiegu służą `B2`, które rozpoczyna strumień, oraz `B0`,
 które go kończy. Rdzeń sterowania zapisuje każdy krok w buforze śladu,

@@ -101,6 +101,38 @@ typedef struct sc_command_test_ops_s {
   void (*status)(void *user, sc_command_test_status_t *out);
 } sc_command_test_ops_t;
 
+/** @brief Snapshot behind the SC_VP37_CAL_STATUS reply; tokens are the
+ * SC_VP37_CAL_* values of sc_protocol.h. */
+typedef struct {
+  const char *state;  /**< SC_VP37_CAL_STATE_*. */
+  const char *result; /**< SC_VP37_CAL_RESULT_*. */
+  const char *source; /**< SC_VP37_CAL_SOURCE_*. */
+  uint32_t attempts;  /**< Attempts of the current start or forced run. */
+  bool stored;        /**< Flash holds a reference. */
+  bool axis_valid;    /**< min/mid/max describe the installed axis. */
+  int32_t min;
+  int32_t mid;
+  int32_t max;
+  bool reference_valid; /**< rest/top/ft_x10 hold the reference. */
+  int32_t rest_hz;
+  int32_t top_hz;
+  int32_t ft_x10;
+} sc_command_vp37_cal_status_t;
+
+/**
+ * @brief VP37 start-up calibration a module exposes. Every callback is
+ * required and runs on the core that polls the serial session.
+ */
+typedef struct sc_command_vp37_cal_ops_s {
+  void (*status)(void *user, sc_command_vp37_cal_status_t *out);
+  /** @return HAL_OK, HAL_EPERM while the engine turns, or the storage
+   *  error. */
+  hal_status_t (*clear)(void *user);
+  /** @return HAL_OK when queued, HAL_EPERM while the engine turns, HAL_EBUSY
+   *  while a calibration is in progress or a test runs. */
+  hal_status_t (*run)(void *user);
+} sc_command_vp37_cal_ops_t;
+
 typedef void (*sc_command_refresh_fn)(void *user);
 typedef void (*sc_command_set_applied_fn)(void *user);
 typedef bool (*sc_command_writes_ready_fn)(void *user);
@@ -128,6 +160,8 @@ typedef struct {
   sc_command_gps_fn read_gps;
   /** Optional functional tests; NULL leaves the SC_TEST_* commands out. */
   const sc_command_test_ops_t *tests;
+  /** Optional VP37 calibration; NULL leaves the SC_VP37_CAL_* commands out. */
+  const sc_command_vp37_cal_ops_t *vp37_cal;
   void *user;
   /** Must be exactly the Serial Session source mask. */
   hal_command_source_mask_t allowed_sources;
@@ -164,7 +198,9 @@ typedef struct {
  * staging storage and both write callbacks are present. GPS is installed when
  * @c read_gps is present. The SC_TEST_* commands are installed when @c tests
  * is present: list, info, param and status are reads, set, run, stop and skip
- * require an authenticated request. Bootloader reboot is always installed and
+ * require an authenticated request. The SC_VP37_CAL_* commands are installed
+ * when @c vp37_cal is present: status is a read, clear and run require an
+ * authenticated request. Bootloader reboot is always installed and
  * requires an authenticated request. The current service accepts only
  * @c HAL_COMMAND_SOURCE_SERIAL_SESSION because its mutable state and deferred
  * reboot sequencing are tied to the synchronous serial path. Zero-initialize

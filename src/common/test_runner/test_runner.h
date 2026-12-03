@@ -108,6 +108,11 @@ typedef struct {
   void (*events)(void); /**< Session, module events after lifecycle/fixtures. */
   void (*reply)(uint8_t code, uint32_t value, uint32_t detail);
   /**< Session, a module reply recorded by fiesta_test_reply(). */
+  bool (*controller_ready)(void);
+  /**< Session role; NULL means always ready. While it returns false the
+   * controller role does not tick (another owner holds the module output),
+   * so console commands other than help/list/params are refused and SC
+   * run/stop/skip report HAL_EBUSY instead of waiting in the queue. */
 } fiesta_test_config_t;
 
 /** @brief Initialize the singleton with lifetime configuration.
@@ -152,6 +157,12 @@ void fiesta_test_reply(uint8_t code, uint32_t value, uint32_t detail);
  * @return Registry string, valid for the firmware lifetime.
  */
 const char *fiesta_test_active_name(void);
+/** @brief Whether a test runs, as the controller role last published it.
+ * @return False before initialization and while no test runs.
+ * @note Session role; renews no SC keepalive. A request still queued is not
+ * seen yet.
+ */
+bool fiesta_test_running(void);
 /** @brief Active ID, or NONE; controller role only.
  * @return Current registry ID.
  */

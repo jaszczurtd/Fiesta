@@ -4,6 +4,7 @@
 
 #include "sc_gps.h"
 #include "sc_tests.h"
+#include "sc_vp37_cal.h"
 
 #include <stdarg.h>
 
@@ -247,5 +248,33 @@ void sc_cli_format_test_status(const ScTestStatus *status, bool with_time,
   if (status->has_last) {
     line_append(buffer, buffer_size, &length, " last=%s result=%s",
                 status->last, sc_cli_value_or_dash(status->result));
+  }
+}
+
+void sc_cli_format_vp37_cal_status(const ScVp37CalStatus *status, char *buffer,
+                                   size_t buffer_size) {
+  if (buffer == 0 || buffer_size == 0u) {
+    return;
+  }
+  buffer[0] = '\0';
+  if (status == 0) {
+    return;
+  }
+  size_t length = 0u;
+  line_append(buffer, buffer_size, &length,
+              "%s result=%s attempts=%lu stored=%s source=%s",
+              sc_vp37_cal_state_name(status->state), status->result,
+              (unsigned long)status->attempts, status->stored ? "yes" : "no",
+              status->source);
+  if (status->axis_valid) {
+    line_append(buffer, buffer_size, &length, " min=%ldHz mid=%ldHz max=%ldHz",
+                (long)status->min_hz, (long)status->mid_hz,
+                (long)status->max_hz);
+  }
+  if (status->reference_valid) {
+    line_append(buffer, buffer_size, &length,
+                " reference: rest=%ldHz top=%ldHz fuel=%.1fC",
+                (long)status->rest_hz, (long)status->top_hz,
+                (double)status->ft_x10 / 10.0);
   }
 }

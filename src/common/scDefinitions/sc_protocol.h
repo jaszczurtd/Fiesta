@@ -84,6 +84,14 @@ extern "C" {
 #define SC_CMD_TEST_STOP "SC_TEST_STOP"
 #define SC_CMD_TEST_SKIP "SC_TEST_SKIP"
 #define SC_CMD_TEST_STATUS "SC_TEST_STATUS"
+/* VP37 start-up calibration of the ECU. STATUS reads where the pump stands
+ * and the axis it runs with; CLEAR deletes the stored reference, so the next
+ * start learns it again; RUN queues a calibration that ignores the stored
+ * reference. CLEAR and RUN need an authenticated session and an engine that
+ * has been still for the calibration interlock. */
+#define SC_CMD_VP37_CAL_STATUS "SC_VP37_CAL_STATUS"
+#define SC_CMD_VP37_CAL_CLEAR "SC_VP37_CAL_CLEAR"
+#define SC_CMD_VP37_CAL_RUN "SC_VP37_CAL_RUN"
 /** @brief Argument of SC_TEST_RUN that starts the sequence of listed tests. */
 #define SC_TEST_SEQUENCE "all"
 /** @brief Longest test name or test parameter id on the wire, with NUL. */
@@ -181,6 +189,40 @@ extern "C" {
 #define SC_TEST_RESULT_SESSION_END "session_end"
 #define SC_TEST_RESULT_ENGINE_RUNNING "engine_running"
 
+/* SC_VP37_CAL_STATUS keys and their fixed values. */
+#define SC_VP37_CAL_KEY_STATE "state"
+#define SC_VP37_CAL_KEY_RESULT "result"     /**< Latest attempt. */
+#define SC_VP37_CAL_KEY_ATTEMPTS "attempts" /**< Of the current run. */
+#define SC_VP37_CAL_KEY_STORED "stored"     /**< 1: flash holds a reference. */
+#define SC_VP37_CAL_KEY_SOURCE "source"
+#define SC_VP37_CAL_KEY_MIN "min"   /**< Installed bottom of the stroke [Hz]. */
+#define SC_VP37_CAL_KEY_MID "mid"   /**< Installed middle [Hz]. */
+#define SC_VP37_CAL_KEY_MAX "max"   /**< Installed top [Hz]. */
+#define SC_VP37_CAL_KEY_REST "rest" /**< Reference resting frequency [Hz]. */
+#define SC_VP37_CAL_KEY_TOP "top"   /**< Reference top frequency [Hz]. */
+#define SC_VP37_CAL_KEY_FT_X10 "ft_x10" /**< Reference fuel temp. [0.1 C]. */
+/* state: core 0 holds the pump for an attempt, a repeat or a forced run that
+ * waits for it; core 1 runs the calibrated pump; or the pump does not run. */
+#define SC_VP37_CAL_STATE_CALIBRATING "calibrating"
+#define SC_VP37_CAL_STATE_READY "ready"
+#define SC_VP37_CAL_STATE_STOPPED "stopped"
+/* result: none before the first attempt, then the start-up result. */
+#define SC_VP37_CAL_RESULT_NONE "none"
+#define SC_VP37_CAL_RESULT_OK "ok"
+#define SC_VP37_CAL_RESULT_ALREADY "already"
+#define SC_VP37_CAL_RESULT_BASELINE "baseline"
+#define SC_VP37_CAL_RESULT_PID "pid"
+#define SC_VP37_CAL_RESULT_FAILED "failed"
+#define SC_VP37_CAL_RESULT_INTERRUPTED "interrupted"
+#define SC_VP37_CAL_RESULT_OUTPUT "output"
+/* source of the installed axis: none when the pump does not run with one;
+ * measured for one sweep without a usable fuel temperature; learned from
+ * agreeing sweeps and stored; reused from the stored reference. */
+#define SC_VP37_CAL_SOURCE_NONE "none"
+#define SC_VP37_CAL_SOURCE_MEASURED "measured"
+#define SC_VP37_CAL_SOURCE_LEARNED "learned"
+#define SC_VP37_CAL_SOURCE_REUSED "reused"
+
 /* ── Outbound reply status tokens (device -> host) ──────────────────── */
 
 #define SC_STATUS_OK "SC_OK"
@@ -223,6 +265,10 @@ extern "C" {
 #define SC_REPLY_TAG_TEST_STATUS "TEST_STATUS"
 #define SC_REPLY_TAG_ENGINE_RUNNING "ENGINE_RUNNING"
 #define SC_REPLY_TAG_BUSY "BUSY"
+#define SC_REPLY_TAG_STORAGE_FAILED "STORAGE_FAILED"
+#define SC_REPLY_TAG_VP37_CAL "VP37_CAL"
+#define SC_REPLY_TAG_VP37_CAL_CLEAR "VP37_CAL_CLEAR"
+#define SC_REPLY_TAG_VP37_CAL_RUN "VP37_CAL_RUN"
 /* Reasons after SC_BAD_REQUEST that a host tells apart. */
 #define SC_REPLY_REASON_READ_ONLY "read_only"
 #define SC_REPLY_REASON_OUT_OF_RANGE "out_of_range"
@@ -403,8 +449,27 @@ extern "C" {
 #define SC_REPLY_NOT_READY_ENGINE_RUNNING                                      \
   SC_STATUS_NOT_READY " " SC_REPLY_TAG_ENGINE_RUNNING
 
-/* "SC_NOT_READY BUSY" - an earlier test request is still queued. */
+/* "SC_NOT_READY BUSY" - an earlier test request is still queued, or the
+ * module is busy with what the request would start (a VP37 calibration). */
 #define SC_REPLY_NOT_READY_BUSY SC_STATUS_NOT_READY " " SC_REPLY_TAG_BUSY
+/* ── VP37 start-up calibration ─────────────────────────────────────── */
+/* "SC_OK VP37_CAL state=<calibrating|ready|stopped> result=<token>
+ *  attempts=<n> stored=<0|1> source=<token>" followed, unless source=none,
+ * by "min=<Hz> mid=<Hz> max=<Hz>", and for source=learned or reused by
+ * "rest=<Hz> top=<Hz> ft_x10=<0.1 C>". min, mid and max are signed
+ * Adjustometer frequencies below its baseline; rest and top are the
+ * Adjustometer frequencies of the reference at rest and at full stroke.
+ * Unknown keys are ignored by the host. */
+#define SC_REPLY_VP37_CAL_STATUS_HEAD SC_STATUS_OK " " SC_REPLY_TAG_VP37_CAL
+/* "SC_OK VP37_CAL_CLEAR" - the stored reference is gone (or was absent). */
+#define SC_REPLY_VP37_CAL_CLEAR SC_STATUS_OK " " SC_REPLY_TAG_VP37_CAL_CLEAR
+/* "SC_OK VP37_CAL_RUN" - the calibration is queued; SC_VP37_CAL_STATUS shows
+ * state=calibrating until it ends. Core 0 is blocked for the attempts, so
+ * replies pause for a few seconds. */
+#define SC_REPLY_VP37_CAL_RUN SC_STATUS_OK " " SC_REPLY_TAG_VP37_CAL_RUN
+/* "SC_NOT_READY STORAGE_FAILED" - the flash write behind the request failed. */
+#define SC_REPLY_NOT_READY_STORAGE_FAILED                                      \
+  SC_STATUS_NOT_READY " " SC_REPLY_TAG_STORAGE_FAILED
 
 #ifdef __cplusplus
 }

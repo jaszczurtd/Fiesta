@@ -120,6 +120,13 @@ void tickTestsHandleSerialLine(const char *line);
 void testsPrintEvents(void);
 
 /**
+ * @brief Whether a test runs, as the controller core last published it.
+ * @return False when no test runs or tests are not compiled in.
+ * @note Core 0 (session role). A request still queued is not seen yet.
+ */
+bool testsRunning(void);
+
+/**
  * @brief Console name of the running test.
  * @return Name, or NULL when no test runs or tests are not compiled in.
  */

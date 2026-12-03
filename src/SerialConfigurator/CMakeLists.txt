@@ -172,6 +172,7 @@ add_library(serial_configurator_core STATIC
     src/core/sc_text.c
     src/core/sc_time.c
     src/core/sc_transport.c
+    src/core/sc_vp37_cal.c
     ${SC_JASZCZURHAL_SOURCES}
 )
 
@@ -210,6 +211,7 @@ if(GTK4_FOUND)
         src/ui/sc_progressbar.c
         src/ui/sc_tests_tab.c
         src/ui/sc_values_tab.c
+        src/ui/sc_vp37_cal_tab.c
         src/ui/main.c
     )
 
@@ -364,6 +366,19 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tests
     )
     target_link_libraries(serial-configurator-sc-tests-tests
+        PRIVATE
+            serial_configurator_core
+    )
+
+    add_executable(serial-configurator-sc-vp37-cal-tests
+        tests/test_sc_vp37_cal.c
+        tests/sc_mock_ecu.c
+    )
+    target_include_directories(serial-configurator-sc-vp37-cal-tests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests
+    )
+    target_link_libraries(serial-configurator-sc-vp37-cal-tests
         PRIVATE
             serial_configurator_core
     )
@@ -568,6 +583,33 @@ if(BUILD_TESTING)
             PRIVATE SC_TEST_SKIPPED=${SC_TEST_SKIPPED})
         set_tests_properties(serial-configurator-tests-tab-tests
             PROPERTIES SKIP_RETURN_CODE ${SC_TEST_SKIPPED})
+
+        # VP37 calibration sub-tab of the ECU page against the mock ECU;
+        # embeds src/ui/sc_vp37_cal_tab.c by #include and reports a skip
+        # without a display.
+        add_executable(serial-configurator-vp37-cal-tab-tests
+            tests/test_sc_vp37_cal_tab.c
+            tests/sc_mock_ecu.c
+            src/ui/sc_i18n.c
+        )
+        target_link_libraries(serial-configurator-vp37-cal-tab-tests
+            PRIVATE
+                serial_configurator_core
+                PkgConfig::GTK4
+        )
+        target_include_directories(serial-configurator-vp37-cal-tab-tests
+            PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests
+        )
+        add_test(
+            NAME serial-configurator-vp37-cal-tab-tests
+            COMMAND serial-configurator-vp37-cal-tab-tests
+        )
+        target_compile_definitions(serial-configurator-vp37-cal-tab-tests
+            PRIVATE SC_TEST_SKIPPED=${SC_TEST_SKIPPED})
+        set_tests_properties(serial-configurator-vp37-cal-tab-tests
+            PROPERTIES SKIP_RETURN_CODE ${SC_TEST_SKIPPED})
     endif()
 
     add_test(
@@ -653,6 +695,11 @@ if(BUILD_TESTING)
     add_test(
         NAME serial-configurator-sc-tests-tests
         COMMAND serial-configurator-sc-tests-tests
+    )
+
+    add_test(
+        NAME serial-configurator-sc-vp37-cal-tests
+        COMMAND serial-configurator-sc-vp37-cal-tests
     )
 
     add_test(

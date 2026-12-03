@@ -20,6 +20,7 @@
 #include "config.h"
 #include "ecuContext.h"
 #include "sensors.h"
+#include "vp37_adapter.h"
 
 #include <errno.h>
 #include <math.h>
@@ -75,6 +76,9 @@ static const test_param_desc_t s_params[TEST_PARAM_COUNT] = {
 
 /* Written by either core, read by the tests: one aligned word each. */
 static int32_t s_paramValues[TEST_PARAM_COUNT];
+/* Both the serial parser and the event drain run on core 0. */
+static bool s_clearCalibrationPending;
+static bool s_cancelCalibrationPending;
 
 const test_param_desc_t *testsHelpersParamDesc(test_param_id_t param) {
   return ((unsigned)param < (unsigned)TEST_PARAM_COUNT) ? &s_params[param]
@@ -103,7 +107,8 @@ static void testsHelpersPrintParameters(void) {
       "G<demand auto-zero ms;0=hold> Z<cyclic passes> Y<random seconds> "
       "A<random hold seconds> X1=<pot rate %/s> X2=<top decel %/s2;0=off> "
       "X5=<assist rate cap %/s;0=slew> "
-      "X(stop actuator)" TEST_HIGHLIGHT_OFF);
+      "X(stop actuator; ends calibration repeats) "
+      "calclear(clear VP37 reference; engine still)" TEST_HIGHLIGHT_OFF);
 }
 
 /**
@@ -770,6 +775,7 @@ bool initTests(void) {
       .help = testsHelpersPrintParameters,
       .events = moduleEvents,
       .reply = moduleReply,
+      .controller_ready = vp37AdapterControllerReady,
   };
   return fiesta_test_init(&config) == HAL_OK;
 }
@@ -789,9 +795,46 @@ hal_status_t startTest(ecu_test_id_t test) {
 hal_status_t stopTest(void) { return fiesta_test_skip(); }
 hal_status_t stopTests(void) { return fiesta_test_stop(); }
 bool tickTests(void) { return fiesta_test_tick(); }
-void tickTestsHandleSerialLine(const char *line) { fiesta_test_console(line); }
+
+bool testsRunning(void) { return fiesta_test_running(); }
+
+/** @brief Whether @p line is the bare stop command, `X` or `x`. */
+static bool isStopCommand(const char *line) {
+  return (testsHelpersUpper(line[0]) == 'X') && (line[1] == '\0');
+}
+
+void tickTestsHandleSerialLine(const char *line) {
+  if ((line != NULL) && (strcmp(line, "calclear") == 0)) {
+    s_clearCalibrationPending = true;
+  } else if ((line != NULL) && isStopCommand(line) &&
+             !vp37AdapterControllerReady()) {
+    // Core 0 holds the pump for a calibration: no test runs, and core 1
+    // takes no command until the calibration ends. Stop its repeats here.
+    s_cancelCalibrationPending = true;
+  } else {
+    fiesta_test_console(line);
+  }
+}
 const char *testsActiveName(void) { return fiesta_test_active_name(); }
-void testsPrintEvents(void) { fiesta_test_events(); }
+void testsPrintEvents(void) {
+  // The serial parser mutes debug while dispatching a frame; act once the
+  // result can be printed.
+  if (!hal_debug_is_muted()) {
+    if (s_clearCalibrationPending) {
+      s_clearCalibrationPending = false;
+      const hal_status_t status = vp37AdapterClearCalibration();
+      deb("VP37 calclear: %s", hal_status_to_string(status));
+    }
+    if (s_cancelCalibrationPending) {
+      s_cancelCalibrationPending = false;
+      if (vp37AdapterCancelStartup(&getECUContext()->injectionPump) != HAL_OK) {
+        // The calibration ended meanwhile: stop the pump on core 1.
+        fiesta_test_console("X");
+      }
+    }
+  }
+  fiesta_test_events();
+}
 uint32_t testsCyclicDelayMs(void) {
   return fiesta_test_active_id() == START_TEST_CYCLIC
              ? testsWorkersCyclicDelayMs()
@@ -827,6 +870,8 @@ bool tickTests(void) { return false; }
 void tickTestsHandleSerialLine(const char *line) { (void)line; }
 
 const char *testsActiveName(void) { return NULL; }
+
+bool testsRunning(void) { return false; }
 
 void testsPrintEvents(void) {}
 

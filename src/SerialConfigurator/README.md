@@ -219,6 +219,42 @@ is 0 when every finished test reports `done` or `ok`, otherwise 6. See
 [functional test rules](../common/scDefinitions/PROTOCOL.md#functional-tests)
 for interlocks, console-only tests and status freshness.
 
+## Reset or repeat the VP37 calibration
+
+The ECU page also has a **VP37 calibration** sub-tab. It shows whether the
+pump runs with a calibrated stroke, the result of the latest start-up
+attempt, where the stroke in use comes from, its MIN, MID and MAX, and
+whether flash holds a reference for the next start. Positions are
+Adjustometer frequencies below its baseline, in Hz. The panel refreshes once
+a second while it is visible. Firmware without these commands shows a
+message instead.
+
+Two buttons act on the calibration. Each asks for a confirmation first, and
+both need the engine stopped:
+
+- **Reset saved min/mid/max** deletes the saved reference. The pump keeps
+  running with its stroke, and the next start measures a new one.
+- **Force calibration** stops the pump and runs the full calibration now.
+  The ECU saves the new reference as soon as two sweeps agree. A run that
+  gives up before that leaves the old reference in flash; either way the
+  actuator drive stays off until the next forced calibration or start.
+
+The ECU does not answer while it sweeps, so the window can pause for a moment
+when a poll hits a sweep. The panel says that it waits and shows the result
+once the ECU answers again. The ECU refuses a forced calibration while one
+already runs or waits to repeat, and while a functional test runs.
+
+```bash
+./build/serial-configurator-cli vp37-cal-status --module ECU
+./build/serial-configurator-cli vp37-cal-clear --module ECU
+./build/serial-configurator-cli vp37-cal-run --module ECU
+```
+
+`vp37-cal-run` waits until the ECU reports how the calibration ended. It exits
+with 0 only when the pump runs calibrated, otherwise with 6. See
+[VP37 calibration](../common/scDefinitions/PROTOCOL.md#vp37-calibration) for
+the replies and refusals.
+
 ## Tests
 
 ```bash
@@ -229,10 +265,12 @@ ctest --test-dir build -N
 The first command builds and runs tests; the second lists the configured
 cases without executing them. Coverage includes selectors, discovery, frame
 and reply parsing, authentication/crypto, manifests, parameter transactions,
-GPS, functional tests, serial deadlines and `HELLO_REQUIRED` recovery.
+GPS, functional tests, the VP37 calibration, serial deadlines and
+`HELLO_REQUIRED` recovery.
 Flash tests use mock transport and temporary BOOTSEL/by-id directories;
 they do not demonstrate physical USB upload. GTK adds checks for the progress
-bar, Tests tab, live Clocks readings, the RTC_Clock date and time form,
+bar, the Tests and VP37 calibration tabs, live Clocks readings, the
+RTC_Clock date and time form,
 the session end on window close and the module double-click, including C and
 Polish locales.
 The desktop helper, full gate and CI use the same display runner, which
@@ -268,11 +306,12 @@ VS Code user keybindings (`~/.config/Code/User/keybindings.json` on Linux).
 
 `src/ui/main.c` calls `sc_app_run()`, and `sc_app.c` assembles the window.
 `sc_detection.c` runs background discovery, `sc_module_details.c` renders
-details, and `sc_flash_tab.c`, `sc_values_tab.c`, `sc_map_tab.c` and
-`sc_tests_tab.c` implement their respective views.
+details, and `sc_flash_tab.c`, `sc_values_tab.c`, `sc_map_tab.c`,
+`sc_tests_tab.c` and `sc_vp37_cal_tab.c` implement their respective views.
 
 `src/core/sc_core.c` coordinates discovery and sessions. `sc_transport.c`
-handles POSIX serial I/O. `sc_flash.c`, `sc_manifest.c`, `sc_gps.c` and
-`sc_tests.c` implement the corresponding operations; `sc_text.c` and
+handles POSIX serial I/O. `sc_flash.c`, `sc_manifest.c`, `sc_gps.c`,
+`sc_tests.c` and `sc_vp37_cal.c` implement the corresponding operations;
+`sc_text.c` and
 `sc_time.c` provide shared text and timing helpers. `src/cli/sc_cli_main.c`
 dispatches commands to the adjacent command, selector and output modules.

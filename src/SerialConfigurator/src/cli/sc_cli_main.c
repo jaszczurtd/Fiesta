@@ -80,6 +80,17 @@ static void print_usage(const char *program_name) {
   fprintf(stderr,
           "  %s test-skip [--module <name>] [--uid <hex>] [--port <path>]\n",
           program_name);
+  fprintf(
+      stderr,
+      "  %s vp37-cal-status [--module <name>] [--uid <hex>] [--port <path>]\n",
+      program_name);
+  fprintf(
+      stderr,
+      "  %s vp37-cal-clear [--module <name>] [--uid <hex>] [--port <path>]\n",
+      program_name);
+  fprintf(stderr,
+          "  %s vp37-cal-run [--module <name>] [--uid <hex>] [--port <path>]\n",
+          program_name);
 }
 
 static int run_command(int argc, char *argv[]) {
@@ -143,6 +154,9 @@ static int run_command(int argc, char *argv[]) {
       {"test-run", sc_cli_command_test_run},
       {"test-stop", sc_cli_command_test_stop},
       {"test-skip", sc_cli_command_test_skip},
+      {"vp37-cal-status", sc_cli_command_vp37_cal_status},
+      {"vp37-cal-clear", sc_cli_command_vp37_cal_clear},
+      {"vp37-cal-run", sc_cli_command_vp37_cal_run},
   };
   for (size_t i = 0u; i < sizeof(k_test_commands) / sizeof(k_test_commands[0]);
        ++i) {

@@ -112,7 +112,15 @@ VP37_readingHasPosition(const adjustometer_reading_t *reading) {
           (ADJ_STATUS_SIGNAL_LOST | ADJ_STATUS_BASELINE_PENDING)) == 0U;
 }
 bool VP37_updateAdjustometerPosition(VP37Pump *self);
-bool VP37_makeCalibration(VP37Pump *self);
+#define VP37_CALIBRATION_ATTEMPTS 3U
+struct VP37CalibrationReference {
+  int32_t restHz;
+  int32_t topHz;
+  int16_t fuelTempDeciC;
+};
+uint16_t VP37_normalizePosition(int32_t position, int32_t min, int32_t max);
+bool VP37_startupCalibration(VP37Pump *self,
+                             const VP37CalibrationStorage *storage);
 /** @brief Advance the fuel-temperature filter by this step's period and move
  * the limits in effect one step toward the correction it asks for.
  * @param self Control-core pump; feedback and pidDtUs of this step already
@@ -235,13 +243,18 @@ void VP37_traceRecord(const VP37Pump *self);
 void VP37_traceStop(void);
 /** @brief Reserve the idle trace buffer before calibration; control core.
  * @return HAL_OK, or HAL_EBUSY if an earlier capture is still owned. */
-hal_status_t VP37_calibrationTraceBegin(void);
+hal_status_t VP37_calibrationTraceBegin(bool startupCheck);
+
+hal_status_t VP37_calibrationTraceAppend(void);
 /** @brief Retain a non-NULL estimator input and applied PWM; control core. */
 void VP37_calibrationTraceRecord(const adjustometer_reading_t *reading,
-                                 uint16_t pwm);
-/** @brief Publish the outcome from a non-NULL pump; control core. */
-void VP37_calibrationTraceEnd(const VP37Pump *self, bool minSettled,
-                              bool maxSettled);
+                                 uint16_t pwm, VP37CalibrationPhase phase);
+/** @brief Save the measured MIN/MAX before checking the return window. */
+void VP37_calibrationTraceMeasure(const VP37Pump *self, bool minSettled,
+                                  bool maxSettled);
+/** @brief Publish the window and installed axis from a non-NULL pump. */
+void VP37_calibrationTraceEnd(const VP37Pump *self, bool restSettled,
+                              int32_t restPosition);
 /** @brief Publish a probe capture after PWM is zero; control core.
  * @param self Non-NULL pump whose calibration remains unchanged.
  * @param pwm Applied probe command.

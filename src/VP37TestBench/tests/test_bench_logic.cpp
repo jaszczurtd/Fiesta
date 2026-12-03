@@ -11,8 +11,8 @@ void tearDown(void) {}
 void test_app_start_renders_the_whole_screen(void) {
   hal_mock_set_millis(0);
   app_start();
-  // The demand-pot line is rendered last; the ADC reads 0 before injection.
-  TEST_ASSERT_EQUAL_STRING("0 %", hal_mock_display_last_print());
+  // The position line is rendered last; no feedback has arrived yet.
+  TEST_ASSERT_EQUAL_STRING("unavailable", hal_mock_display_last_print());
 }
 
 void test_first_task1_pass_starts_the_pump_once(void) {
@@ -60,7 +60,7 @@ void test_display_follows_the_demand_pot(void) {
   hal_mock_adc_inject(JH_HW_NODE_VP37_SCAN_AUX_PIN_IN, 2048);
   hal_delay_ms(250U);
   app_task0();
-  TEST_ASSERT_EQUAL_STRING("50 %", hal_mock_display_last_print());
+  TEST_ASSERT_EQUAL_STRING("2049 / 4096", hal_mock_display_last_print());
 }
 
 int main(void) {

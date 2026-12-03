@@ -336,11 +336,13 @@ static void test_native_adj_telemetry_prints_signed_celsius(void) {
   TEST_ASSERT_NOT_NULL(strstr(line, "VP37 ADJ"));
   TEST_ASSERT_NOT_NULL(strstr(line, "ft:-20 "));
   TEST_ASSERT_NOT_NULL(strstr(line, "s:0 "));
-  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_calibrationTraceBegin());
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_calibrationTraceBegin(false));
   for (unsigned i = 0U; i < 3U; i++) {
-    VP37_calibrationTraceRecord(&pump.adjustometer.last, 0U);
+    VP37_calibrationTraceRecord(&pump.adjustometer.last, 0U,
+                                VP37_CAL_PHASE_MIN);
   }
-  VP37_calibrationTraceEnd(&pump, true, true);
+  VP37_calibrationTraceMeasure(&pump, true, true);
+  VP37_calibrationTraceEnd(&pump, false, 0);
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_usb_init());
   fiesta_test_usb_connected(true);
   // The bounded drain prints two samples, leaving END for the next call.

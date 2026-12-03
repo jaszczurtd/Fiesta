@@ -51,7 +51,8 @@ Zamknięcie karty przeglądarki zamyka tylko widok. **Ctrl+C** lub
 **Terminate Task** zatrzymuje serwer i zapis portu, ale nie zatrzymuje nastawnika.
 Zakończ aktywny test przez konsolę albo configurator, który nim steruje,
 zanim zamkniesz sesję. Konsolowe `stop` kończy test i zeruje jego żądanie;
-`X` zatrzymuje sam VP37, a ponowna inicjalizacja wymaga restartu ECU.
+`X` zatrzymuje sam VP37 do restartu ECU albo wymuszonej kalibracji
+z SerialConfiguratora.
 Po zakończeniu testu może wrócić zwykłe żądanie kierowcy. Użyj `X`,
 jeśli sam VP37 ma pozostać zatrzymany. Zobacz [zasady sesji i zapisu](guides/BENCH.pl.md).
 Nie otwieraj drugiego programu na porcie zajętym przez zadanie viewera.

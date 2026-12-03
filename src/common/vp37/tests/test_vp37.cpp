@@ -6,6 +6,8 @@
 #include "vp37_module_fixture.h"
 #include "vp37_testable.h"
 #include <math.h>
+#include <stdio.h>
+#include <unistd.h>
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -2142,7 +2144,7 @@ void test_vp37_metric_stream_preserves_steps_across_ring_and_sequence_wrap(
   TEST_ASSERT_EQUAL(HAL_OK, VP37_startMetricStream(pump));
   TEST_ASSERT_EQUAL(HAL_EBUSY, VP37_startMetricStream(pump));
   TEST_ASSERT_EQUAL(HAL_EBUSY, VP37_startTrace(pump));
-  TEST_ASSERT_EQUAL(HAL_EBUSY, VP37_calibrationTraceBegin());
+  TEST_ASSERT_EQUAL(HAL_EBUSY, VP37_calibrationTraceBegin(false));
   TEST_ASSERT_EQUAL(HAL_EAGAIN, VP37_readMetricSample(&sample));
   TEST_ASSERT_EQUAL(HAL_EAGAIN, VP37_takeMetricResult(&result));
   const uint32_t steps = VP37_TRACE_SAMPLES * 3U;
@@ -5008,8 +5010,12 @@ void test_vp37_init_status_names_every_result(void) {
                            VP37_initStatusName(VP37_INIT_CALIBRATION_FAILED));
   TEST_ASSERT_EQUAL_STRING("no output",
                            VP37_initStatusName(VP37_INIT_OUTPUT_UNAVAILABLE));
+  TEST_ASSERT_EQUAL_STRING(
+      "cal interrupted",
+      VP37_initStatusName(VP37_INIT_CALIBRATION_INTERRUPTED));
+  const int past = (int)VP37_INIT_CALIBRATION_INTERRUPTED + 1;
   /* NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) */
-  const auto invalid = (VP37InitStatus)(VP37_INIT_OUTPUT_UNAVAILABLE + 1);
+  const auto invalid = (VP37InitStatus)past;
   TEST_ASSERT_EQUAL_STRING("unknown", VP37_initStatusName(invalid));
 }
 
@@ -5307,8 +5313,8 @@ void test_motion_integral_switch_is_profile_gated_and_resettable(void) {
 void test_calibration_trace_retains_errors_and_reports_overflow(void) {
   VP37Pump *pump = vp37TestPump();
   setupPumpForProcessTests(pump);
-  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_calibrationTraceBegin());
-  TEST_ASSERT_EQUAL_INT(HAL_EBUSY, VP37_calibrationTraceBegin());
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_calibrationTraceBegin(false));
+  TEST_ASSERT_EQUAL_INT(HAL_EBUSY, VP37_calibrationTraceBegin(false));
   TEST_ASSERT_EQUAL_INT(HAL_EBUSY, VP37_startTrace(pump));
   adjustometer_reading_t reading = {};
   reading.rawHz = 30001U;
@@ -5324,18 +5330,21 @@ void test_calibration_trace_retains_errors_and_reports_overflow(void) {
   reading.fuelTempC = 27U;
   VP37CalibrationSample sample = {};
   sample.us = 123U;
-  VP37_calibrationTraceRecord(&reading, 1637U);
+  VP37_calibrationTraceRecord(&reading, 1637U, VP37_CAL_PHASE_MAX);
   TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, VP37_readCalibrationTrace(&sample));
   TEST_ASSERT_EQUAL_UINT32(123U, sample.us);
   TEST_ASSERT_EQUAL_INT(HAL_EINVAL, VP37_readCalibrationTrace(NULL));
   TEST_ASSERT_EQUAL_INT(HAL_EINVAL, VP37_takeCalibrationResult(NULL));
-  // More than both endpoint timeouts can contain: retain the bounded prefix
-  // and report incompleteness instead of overwriting the union's neighbours.
-  for (uint32_t i = 0U; i < 110U; ++i) {
-    VP37_calibrationTraceRecord(&reading, 1637U);
+  // Fill the MIN, MAX and return capacity and record one extra sample.
+  const uint32_t capacity =
+      3U *
+      (VP37_CALIBRATION_TIMEOUT_MS / VP37_CALIBRATION_SAMPLE_INTERVAL_MS + 1U);
+  for (uint32_t i = 0U; i < capacity; ++i) {
+    VP37_calibrationTraceRecord(&reading, 1637U, VP37_CAL_PHASE_MAX);
   }
   pump->feedback.calibrationDone = false;
-  VP37_calibrationTraceEnd(pump, false, false);
+  VP37_calibrationTraceMeasure(pump, false, false);
+  VP37_calibrationTraceEnd(pump, false, 0);
   uint32_t count = 0U;
   while (VP37_readCalibrationTrace(&sample) == HAL_OK) {
     TEST_ASSERT_EQUAL_UINT32(30001U, sample.reading.rawHz);
@@ -5351,7 +5360,7 @@ void test_calibration_trace_retains_errors_and_reports_overflow(void) {
   }
   VP37CalibrationResult result;
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_takeCalibrationResult(&result));
-  TEST_ASSERT_EQUAL_UINT32(102U, count);
+  TEST_ASSERT_EQUAL_UINT32(capacity, count);
   TEST_ASSERT_EQUAL_UINT32(count, result.samples);
   TEST_ASSERT_TRUE(result.overflow);
   TEST_ASSERT_FALSE(result.valid);
@@ -5474,6 +5483,157 @@ void test_calibration_probe_bus_failure_and_clock_wrap_release_output(void) {
   TEST_ASSERT_EQUAL_INT32(-1, maximum);
   TEST_ASSERT_EQUAL_INT32(0, s_vp37Board.lastQuantityPwm);
   TEST_ASSERT_EQUAL_UINT32(UINT32_MAX - 80U, hal_millis());
+}
+
+/* One finished calibration window of @p samples readings, PWM 100, 101, ... */
+static void recordCalibrationWindow(const VP37Pump *pump, uint32_t samples) {
+  adjustometer_reading_t reading = {};
+  reading.rawHz = 30000U;
+  for (uint32_t i = 0U; i < samples; ++i) {
+    reading.sampleNumber = i;
+    VP37_calibrationTraceRecord(&reading, (uint16_t)(100U + i),
+                                VP37_CAL_PHASE_MIN);
+  }
+  VP37_calibrationTraceMeasure(pump, true, true);
+  VP37_calibrationTraceEnd(pump, true, 0);
+}
+
+static uint32_t drainCalibrationWindow(VP37CalibrationResult *result) {
+  VP37CalibrationSample sample;
+  uint32_t count = 0U;
+  while (VP37_readCalibrationTrace(&sample) == HAL_OK) {
+    TEST_ASSERT_EQUAL_UINT16(100U + count, sample.pwm);
+    ++count;
+  }
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_takeCalibrationResult(result));
+  return count;
+}
+
+void test_startup_retry_replaces_an_unexported_calibration_trace(void) {
+  VP37Pump *pump = vp37TestPump();
+  setupPumpForProcessTests(pump);
+  VP37CalibrationSample sample;
+  VP37CalibrationResult result;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_calibrationTraceBegin(true));
+  recordCalibrationWindow(pump, 3U);
+  // Only a startup retry may take over a trace the console has not read.
+  TEST_ASSERT_EQUAL_INT(HAL_EBUSY, VP37_calibrationTraceBegin(false));
+  deb("retry capture sentinel");
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_calibrationTraceBegin(true));
+  // Nothing of the old trace went out, so the console has nothing to close.
+  TEST_ASSERT_EQUAL_STRING("retry capture sentinel", hal_mock_deb_last_line());
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, VP37_readCalibrationTrace(&sample));
+  recordCalibrationWindow(pump, 2U);
+  // A sample already printed: the retry tells the console the trace stops.
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_readCalibrationTrace(&sample));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_calibrationTraceBegin(true));
+  TEST_ASSERT_EQUAL_STRING("VP37 CAL REFERENCE interrupted:startup_retry",
+                           hal_mock_deb_last_line());
+  recordCalibrationWindow(pump, 1U);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_calibrationTraceAppend());
+  recordCalibrationWindow(pump, 2U);
+  TEST_ASSERT_EQUAL_UINT32(1U, drainCalibrationWindow(&result));
+  TEST_ASSERT_TRUE(result.startupCheck);
+  TEST_ASSERT_EQUAL_UINT32(1U, result.samples);
+  // The first window went out whole, the second not at all.
+  deb("retry capture sentinel");
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_calibrationTraceBegin(true));
+  TEST_ASSERT_EQUAL_STRING("VP37 CAL REFERENCE interrupted:startup_retry",
+                           hal_mock_deb_last_line());
+  recordCalibrationWindow(pump, 4U);
+  TEST_ASSERT_EQUAL_UINT32(4U, drainCalibrationWindow(&result));
+  TEST_ASSERT_EQUAL_INT(HAL_ENOENT, VP37_readCalibrationTrace(&sample));
+  // A trace from outside the startup check stays until the console reads it.
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_calibrationTraceBegin(false));
+  recordCalibrationWindow(pump, 2U);
+  TEST_ASSERT_EQUAL_INT(HAL_EBUSY, VP37_calibrationTraceBegin(true));
+  TEST_ASSERT_EQUAL_UINT32(2U, drainCalibrationWindow(&result));
+  TEST_ASSERT_FALSE(result.startupCheck);
+}
+
+/* Prints the CFG report with stdout sent to a file and copies its CFG line.
+ * The mock keeps 1 KiB of the last debug line; the CFG line is longer, and
+ * the ADJ line follows it. */
+static void captureConfigLine(const VP37Pump *pump,
+                              const VP37Snapshot *snapshot, char *line,
+                              size_t size) {
+  static char buffer[8192];
+  line[0] = '\0';
+  // The report is rate limited: the second try always passes the interval.
+  for (int attempt = 0; (attempt < 2) && (line[0] == '\0'); ++attempt) {
+    hal_mock_set_millis(hal_millis() + VP37_TELEMETRY_UPDATE + 1U);
+    FILE *capture = tmpfile();
+    TEST_ASSERT_NOT_NULL(capture);
+    (void)fflush(stdout);
+    const int saved = dup(fileno(stdout));
+    const int redirected =
+        (saved >= 0) ? dup2(fileno(capture), fileno(stdout)) : -1;
+    if (redirected >= 0) {
+      VP37_showDebug(pump, snapshot);
+      (void)fflush(stdout);
+      (void)dup2(saved, fileno(stdout));
+    }
+    if (saved >= 0) {
+      (void)close(saved);
+    }
+    rewind(capture);
+    while (fgets(buffer, sizeof(buffer), capture) != NULL) {
+      if (strstr(buffer, "VP37 CFG ") != NULL) {
+        buffer[strcspn(buffer, "\r\n")] = '\0';
+        (void)snprintf(line, size, "%s", buffer);
+        break;
+      }
+    }
+    (void)fclose(capture);
+    TEST_ASSERT_TRUE(redirected >= 0);
+  }
+  TEST_ASSERT_NOT_EQUAL(0, line[0]);
+}
+
+static unsigned countOccurrences(const char *text, const char *needle) {
+  unsigned count = 0U;
+  for (const char *at = strstr(text, needle); at != NULL;
+       at = strstr(at + 1, needle)) {
+    ++count;
+  }
+  return count;
+}
+
+void test_cfg_line_names_the_calibration_source(void) {
+  VP37Pump *pump = vp37TestPump();
+  setupPumpForProcessTests(pump);
+  VP37_publish(pump);
+  static VP37Snapshot snapshot;
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_readSnapshot(pump, &snapshot));
+  snapshot.telemetry.feedback.adjustMin = -12;
+  snapshot.telemetry.feedback.adjustMax = 789;
+  snapshot.telemetry.feedback.referenceFtDeciC = 254;
+  static const struct {
+    VP37CalibrationSource source;
+    const char *field;
+  } k_derived[] = {
+      {VP37_CAL_SOURCE_NONE, " min:-12 max:789 calsrc:none V:"},
+      {VP37_CAL_SOURCE_LEARNED, " min:-12 max:789 calsrc:learned V:"},
+      {VP37_CAL_SOURCE_REUSED, " min:-12 max:789 calsrc:reused V:"},
+  };
+  static char line[8192];
+  // Older importers take "max:... V:" as a measured axis; the source between
+  // them keeps a derived axis out of that fallback.
+  for (size_t i = 0U; i < COUNTOF(k_derived); ++i) {
+    snapshot.telemetry.feedback.calibrationSource = k_derived[i].source;
+    captureConfigLine(pump, &snapshot, line, sizeof(line));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(line, k_derived[i].field),
+                                 k_derived[i].field);
+    TEST_ASSERT_EQUAL_UINT(1U, countOccurrences(line, " calsrc:"));
+  }
+  snapshot.telemetry.feedback.calibrationSource = VP37_CAL_SOURCE_MEASURED;
+  captureConfigLine(pump, &snapshot, line, sizeof(line));
+  TEST_ASSERT_NOT_NULL(strstr(line, " min:-12 max:789 V:"));
+  TEST_ASSERT_EQUAL_UINT(1U, countOccurrences(line, " calsrc:"));
+  const char *const tail = " refft10:254 calsrc:measured";
+  const size_t length = strlen(line);
+  TEST_ASSERT_TRUE(length > strlen(tail));
+  TEST_ASSERT_EQUAL_STRING(tail, line + length - strlen(tail));
 }
 #endif
 
@@ -8112,6 +8272,8 @@ int main(void) {
   RUN_TEST(test_calibration_probe_invalid_feedback_aborts_and_retains_result);
   RUN_TEST(test_calibration_probe_bus_failure_and_clock_wrap_release_output);
   RUN_TEST(test_calibration_probe_unsettled_feedback_times_out_at_one_second);
+  RUN_TEST(test_startup_retry_replaces_an_unexported_calibration_trace);
+  RUN_TEST(test_cfg_line_names_the_calibration_source);
 #endif
   return UNITY_END();
 }

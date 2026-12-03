@@ -13,6 +13,7 @@ the electrical conditions.
 | --- | --- |
 | Requested position, % | Share of the usable stroke. By default, 100% demand corresponds to 90% of calibrated travel; the physical travel limit (`X13`) changes that boundary. This is not a fuel measurement in mg/stroke. |
 | Physical position, % | Share of the full travel between the calibrated endpoints. Maps and upper-stroke rules use this scale. |
+| Normalized position, 0-4096 | Full calibrated travel in 4096 intervals. Firmware callers use `VP37_readPositionNormalized()` and `VP37_setPositionDemandNormalized()`. A normalized demand follows the axis and obeys the physical travel limit. |
 | Position signal and error, Hz | Feedback from the Adjustometer frequency sensor: its locked baseline minus the filtered frequency. It grows as the actuator lifts and may be negative. An error threshold in Hz is not the controller update frequency. |
 | PWM, Hz | Power-stage switching frequency: 200 Hz. |
 | PWM, counts | Drive in controller units; do not read it directly as duty percentage. |
@@ -63,10 +64,45 @@ below zero, where the magnitude would fold it back up and shorten the axis.
 A reading with signal loss or a pending baseline keeps the previous position,
 and the controller stops on either status.
 
-Startup calibration measures the bottom with the drive off and the top at
-80% PWM. Each end is the trimmed mean of a stable window of six readings, and
-the travel between them must reach 6000 Hz. Calibration also stores the mean
-fuel temperature of the readings in both windows as its reference.
+### Retained startup calibration
+
+ECU and VP37TestBench use the same startup procedure. With the drive off,
+VP37 measures a stable MIN and checks it against the reference stored in
+flash. The limit for agreement is 40 Hz. In the 22-34 °C model range, VP37
+adjusts the reference for the current fuel temperature. Outside that range,
+it reuses the measured width when the temperatures are within 1 °C. A
+qualified reference supplies the width at the new MIN. MIDDLE is the
+calculated midpoint.
+
+A missing, incompatible or rejected reference triggers up to three full
+sweeps. Each measures the resting endpoint and the endpoint at 80% PWM,
+then checks the return to a stable rest. The ECU permits a sweep and a
+flash write only after at least 500 ms without a Hall edge. Two sweeps
+that agree within 40 Hz in both resting frequency and width form the
+reference for the next start. A failed temperature sensor allows a fresh
+measured axis for the session, without a flash update. A failed flash
+write also leaves the qualified axis usable for that session.
+
+If the Adjustometer baseline is still pending at the startup deadline,
+the ECU restarts via the watchdog. Until the calibration succeeds the drive
+stays off and the RPM input remains active. The ECU repeats an attempt after
+one second (`ECU_VP37_START_RETRY_MS`) and 500 ms without a Hall edge. An
+attempt the engine-speed interlock stopped repeats for as long as it takes,
+since the engine cannot start without the pump. Any other failed or
+interrupted attempt repeats twice at most (`ECU_VP37_START_RETRIES`): each
+one holds the core that serves the console and the configurator for about
+1.5 s, or up to about 12 s when the sweeps run into their timeouts. After
+the last one the pump stays stopped until the next start or a forced
+calibration. The bench console `X` ends the repeats early. Quantity control
+starts once calibration succeeds.
+
+SerialConfigurator shows this state on the ECU tab. From there you can
+delete the stored reference or force a calibration that ignores it; see
+[VP37 calibration](../../common/scDefinitions/PROTOCOL.md#vp37-calibration).
+A forced run saves the new reference as soon as two sweeps agree. A run
+that fails before that leaves the old reference in flash. One stopped by
+the checks after the save, such as a Hall edge or stale feedback, keeps the
+new one. Either way the pump stays stopped.
 
 Both ends move with the fuel temperature: in bench data the rest frequency
 falls about 16 Hz/°C and the top about 9 Hz/°C, while the baseline stays

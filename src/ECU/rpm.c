@@ -30,6 +30,30 @@ static uint32_t RPM_signalTimeout(uint32_t periodUs) {
   return timeout;
 }
 
+#ifdef VP37
+static bool s_calibrationRpmArmed;
+static uint32_t s_lastCalibrationRpmEdgeUs;
+/* RPM_process() sets it once the input has been quiet for the timeout, and
+ * every edge clears it. The microsecond clock wraps after 71.6 minutes, and
+ * past that the elapsed time alone would read a long silence as a fresh
+ * edge. Both writers run on the core of the interrupt. */
+static bool s_calibrationRpmQuiet;
+
+bool RPM_calibrationAllowed(void) {
+  bool allowed = false;
+  // Capture is live even before RPM_process() publishes its first value.
+  if (HAL_ATOMIC_LOAD(&s_calibrationRpmArmed, HAL_ATOMIC_ACQUIRE)) {
+    allowed = HAL_ATOMIC_LOAD(&s_calibrationRpmQuiet, HAL_ATOMIC_ACQUIRE);
+    if (!allowed) {
+      const uint32_t edgeUs =
+          HAL_ATOMIC_LOAD(&s_lastCalibrationRpmEdgeUs, HAL_ATOMIC_ACQUIRE);
+      allowed = hal_elapsed_u32(hal_micros(), edgeUs, RPM_TIMEOUT_MAX_US);
+    }
+  }
+  return allowed;
+}
+#endif
+
 #ifndef VP37
 static unsigned long s_lastPiStepAtMs = 0;
 static int32_t s_lastPTermQ10 = 0;
@@ -59,6 +83,10 @@ void RPM_resetRPMCycle(RPM *self) { self->rpmCycle = false; }
 
 void RPM_interrupt(RPM *self) {
   const uint32_t now = hal_micros();
+#ifdef VP37
+  HAL_ATOMIC_STORE(&s_lastCalibrationRpmEdgeUs, now, HAL_ATOMIC_RELEASE);
+  HAL_ATOMIC_STORE(&s_calibrationRpmQuiet, false, HAL_ATOMIC_RELEASE);
+#endif
   bool accepted = true;
   if (self->capture.count != 0u) {
     const uint32_t last = self->capture.timestamps[self->capture.latest];
@@ -130,6 +158,12 @@ hal_status_t RPM_init(RPM *self) {
   }
 #endif
 
+#ifdef VP37
+  HAL_ATOMIC_STORE(&s_calibrationRpmArmed, false, HAL_ATOMIC_RELEASE);
+  HAL_ATOMIC_STORE(&s_calibrationRpmQuiet, false, HAL_ATOMIC_RELEASE);
+  HAL_ATOMIC_STORE(&s_lastCalibrationRpmEdgeUs, hal_micros(),
+                   HAL_ATOMIC_RELEASE);
+#endif
 #if HAL_TARGET_IS_RP
   const hal_status_t irqStatus =
       hal_gpio_attach_interrupt_ex(JH_HW_NODE_HALL_PIN_IN, countRPM,
@@ -147,6 +181,9 @@ hal_status_t RPM_init(RPM *self) {
     return irqStatus;
   }
 
+#ifdef VP37
+  HAL_ATOMIC_STORE(&s_calibrationRpmArmed, true, HAL_ATOMIC_RELEASE);
+#endif
   RPM_setAccelMaxRPM(self);
   return HAL_OK;
 }
@@ -191,6 +228,16 @@ void RPM_process(RPM *self) {
                       self->capture.timeoutUs)) {
     self->capture.count = 0u;
   }
+#ifdef VP37
+  // With the interrupt masked, an edge cannot slip in between.
+  const bool quiet =
+      HAL_ATOMIC_LOAD(&s_calibrationRpmQuiet, HAL_ATOMIC_RELAXED);
+  const uint32_t edgeUs =
+      HAL_ATOMIC_LOAD(&s_lastCalibrationRpmEdgeUs, HAL_ATOMIC_RELAXED);
+  if (!quiet && hal_elapsed_u32(now, edgeUs, RPM_TIMEOUT_MAX_US)) {
+    HAL_ATOMIC_STORE(&s_calibrationRpmQuiet, true, HAL_ATOMIC_RELEASE);
+  }
+#endif
   RPMCapture capture;
   capture = self->capture;
   hal_critical_section_exit();

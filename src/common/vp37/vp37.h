@@ -22,6 +22,21 @@ extern "C" {
  */
 #define VP37_POSITION_NONE INT32_MIN
 
+typedef enum {
+  VP37_CAL_SOURCE_NONE = 0,
+  VP37_CAL_SOURCE_MEASURED,
+  VP37_CAL_SOURCE_LEARNED,
+  VP37_CAL_SOURCE_REUSED
+} VP37CalibrationSource;
+
+typedef enum {
+  VP37_CAL_PHASE_MIN = 0,
+  VP37_CAL_PHASE_MAX,
+  VP37_CAL_PHASE_START,
+  VP37_CAL_PHASE_RETURN,
+  VP37_CAL_PHASE_PROBE
+} VP37CalibrationPhase;
+
 /** @brief Adjustometer position feedback and the calibrated range.
  *
  * Positions are the Adjustometer baseline minus its filtered frequency [Hz]:
@@ -46,13 +61,21 @@ typedef struct {
   uint16_t ageUs;             /**< Age of the newest sample when the
                                  adjustometer published it. */
   int32_t position;           /**< Newest quantity position [Hz]. */
-  int32_t calibratedMin; /**< Bottom of the stroke the calibration measured. */
-  int32_t calibratedMax; /**< Top of the stroke the calibration measured. */
-  int32_t adjustMin;     /**< Bottom of the stroke in effect: calibratedMin plus
-                            limitCorrectionMin. */
-  int32_t adjustMiddle;  /**< Middle of the stroke in effect. */
-  int32_t adjustMax;     /**< Top of the stroke in effect: calibratedMax plus
-                            limitCorrectionMax. */
+  int32_t
+      calibratedMin; /**< Installed bottom at the calibration temperature. */
+  int32_t calibratedMax; /**< Installed top at the calibration temperature. */
+  VP37CalibrationSource calibrationSource;
+  int32_t referenceRestHz;     /**< Reference resting frequency [Hz]. */
+  int32_t referenceTopHz;      /**< Reference top frequency [Hz]. */
+  int16_t referenceFtDeciC;    /**< Temperature of those frequencies [0.1 C]. */
+  bool calibrationInterrupted; /**< The last guarded calibration stopped on
+                                  its interlock or an invalid reading, before
+                                  its windows could qualify an axis. */
+  int32_t adjustMin;    /**< Bottom of the stroke in effect: calibratedMin plus
+                           limitCorrectionMin. */
+  int32_t adjustMiddle; /**< Middle of the stroke in effect. */
+  int32_t adjustMax;    /**< Top of the stroke in effect: calibratedMax plus
+                           limitCorrectionMax. */
   uint32_t commLostSince;  /**< hal_millis() when the adjustometer went quiet,
                               0 while it answers. */
   uint8_t lastStatus;      /**< Status byte of the last adjustometer frame. */
@@ -96,6 +119,8 @@ typedef struct {
   bool desiredValid; /**< The ramp has a position to start from. */
   bool countsDemand; /**< The last demand came in counts: moving limits keep
                         its counts, not its percent. */
+  bool normalizedDemand; /**< Keep the requested share of the full stroke. */
+  uint16_t normalizedRequest; /**< Last demand on the 0..4096 scale. */
 } VP37Demand;
 
 /** @brief Holding command from the map, the motion terms and the learned
@@ -429,6 +454,9 @@ enum {
   VP37_STATUS_WORD_READ_COUNT,
   VP37_STATUS_WORD_FUEL_TEMP,
   VP37_STATUS_WORD_SUPPLY,
+  VP37_STATUS_WORD_POSITION,
+  VP37_STATUS_WORD_POSITION_MIN,
+  VP37_STATUS_WORD_POSITION_MAX,
   VP37_STATUS_WORDS
 };
 
@@ -649,11 +677,12 @@ typedef struct {
   bool overflow;
 } VP37MetricResult;
 
-/** @brief One MIN/MAX qualification sample, retained until USB export. */
+/** @brief One calibration window sample, retained until USB export. */
 typedef struct {
   adjustometer_reading_t reading; /**< Exact input used by the estimator. */
   uint32_t us;                    /**< ECU timestamp [us]. */
-  uint16_t pwm;                   /**< Applied command; zero selects MIN. */
+  uint16_t pwm;                   /**< Applied command. */
+  uint8_t phase;                  /**< VP37CalibrationPhase for this window. */
 } VP37CalibrationSample;
 
 /** @brief Calibration outcome paired with the retained samples. */
@@ -665,7 +694,19 @@ typedef struct {
   int16_t fuelTempDeciC;    /**< Reference fuel temperature [0.1 C]. */
   bool fuelTempValid;       /**< The reference fuel temperature is usable. */
   bool minSettled, maxSettled, valid;
-  bool overflow; /**< True if any sample could not be retained. */
+  bool overflow;     /**< True if any sample could not be retained. */
+  bool startupCheck; /**< The passive window before choosing an axis. */
+  bool restSettled;
+  uint32_t sweepFinishedUs; /**< End of MIN/MAX, before the return window. */
+  uint32_t sweepSamples;    /**< Number of MIN/MAX samples in the export. */
+  int32_t restPosition;     /**< Qualified start/return position [Hz]. */
+  VP37CalibrationSource axisSource;
+  int32_t axisMin;
+  int32_t axisMiddle;
+  int32_t axisMax;
+  int32_t referenceRestHz;
+  int32_t referenceTopHz;
+  int16_t referenceFtDeciC;
   bool
       probe; /**< True for a diagnostic pulse that leaves calibration intact. */
   uint16_t probePwm; /**< Command of the diagnostic pulse. */
@@ -782,8 +823,10 @@ typedef enum {
   VP37_INIT_ALREADY_INITIALIZED,
   VP37_INIT_BASELINE_NOT_READY,
   VP37_INIT_PID_CREATE_FAILED,
-  VP37_INIT_CALIBRATION_FAILED,
-  VP37_INIT_OUTPUT_UNAVAILABLE /**< No board services or no drive outputs. */
+  VP37_INIT_CALIBRATION_FAILED, /**< The windows ran but qualified no axis. */
+  VP37_INIT_OUTPUT_UNAVAILABLE, /**< No board services or no drive outputs. */
+  VP37_INIT_CALIBRATION_INTERRUPTED /**< A guarded calibration stopped on its
+                                       interlock or an invalid reading. */
 } VP37InitStatus;
 
 /**
@@ -846,6 +889,44 @@ float VP37_computePositiveCorrectionLimit(float fuelTempC,
  *       Adjustometer remains only G149-like, not a literal OEM G149.
  */
 VP37InitStatus VP37_init(VP37Pump *self);
+
+/** @brief Opaque calibration reference passed to the storage services. */
+typedef struct VP37CalibrationReference VP37CalibrationReference;
+
+/** @brief Optional startup services, used synchronously on the startup core. */
+typedef struct {
+  hal_status_t (*load)(VP37CalibrationReference *reference);
+  hal_status_t (*save)(const VP37CalibrationReference *reference);
+  /** @brief True when an active sweep and flash write are safe. */
+  bool (*allowed)(void);
+} VP37CalibrationStorage;
+
+#if defined(HAL_ENABLE_KV)
+/** @brief Read the versioned VP37 record from the board's open HAL KV store. */
+hal_status_t VP37_loadCalibrationFromKv(VP37CalibrationReference *reference);
+/** @brief Write the VP37 record to the board's open HAL KV store. */
+hal_status_t
+VP37_saveCalibrationToKv(const VP37CalibrationReference *reference);
+/** @brief Delete the VP37 record; an absent record is already cleared. */
+hal_status_t VP37_clearCalibrationFromKv(void);
+/** @brief Whether the store holds a VP37 record this build would load. */
+bool VP37_hasCalibrationInKv(void);
+#endif
+
+/**
+ * @brief Start with a retained axis or learn it from two agreeing sweeps.
+ * @param self Pump configured with VP37_setCallbacks().
+ * @param storage Storage and safety services, or NULL for one normal sweep.
+ * @return The same startup results as VP37_init(). With @p storage,
+ * VP37_INIT_CALIBRATION_INTERRUPTED means that its interlock, the drive or an
+ * invalid reading stopped the calibration; VP37_INIT_CALIBRATION_FAILED means
+ * that the windows ran without qualifying an axis.
+ * @note Call before allowing other cores to control the pump or read its
+ * calibration trace. The storage object is used only during this call. A
+ * pump that failed to start may call it again.
+ */
+VP37InitStatus VP37_initWithCalibration(VP37Pump *self,
+                                        const VP37CalibrationStorage *storage);
 
 /**
  * @brief Reduce the newest completed scan block and publish the observation.
@@ -981,6 +1062,29 @@ hal_status_t VP37_setPositionDemandPercentage(VP37Pump *self, float percent);
  * bottom in counts, releases the drive whatever the limits do.
  */
 hal_status_t VP37_setPositionDemandValue(VP37Pump *self, int32_t value);
+
+/** @brief Inclusive scale for the full calibrated stroke. */
+#define VP37_POSITION_NORMALIZED_MAX 4096U
+
+/**
+ * @brief Read the latest published actuator position in 0..4096.
+ * @return HAL_OK, HAL_EINVAL for a NULL argument, HAL_ESTATE without valid
+ * position feedback, or the status of the coherent publication.
+ * @note Safe to call from another core.
+ */
+hal_status_t VP37_readPositionNormalized(const VP37Pump *self, uint16_t *value);
+
+/** @brief Usable upper demand limit on the normalized axis, zero before
+ * calibration. Call on the pump owner's core. */
+uint16_t VP37_getPositionDemandLimitNormalized(const VP37Pump *self);
+
+/**
+ * @brief Set demand in units of the full 0..4096 calibrated stroke.
+ * @return HAL_OK, HAL_EINVAL outside 0..4096 or for a NULL pump, or HAL_ESTATE
+ * without an axis. The usual physical demand limit applies.
+ * @note Call on the pump owner's core. The demand follows changes to the axis.
+ */
+hal_status_t VP37_setPositionDemandNormalized(VP37Pump *self, uint16_t value);
 
 /**
  * @brief Lowest position VP37_setPositionDemandValue() accepts.

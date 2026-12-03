@@ -50,8 +50,8 @@ Closing a browser tab only closes the view. **Ctrl+C** or **Terminate Task**
 stops the server and serial capture; it does not stop the actuator.
 Finish an active bench test through its controlling console or configurator
 before closing that session. Console `stop` ends the test and returns its
-demand to zero; `X` stops VP37 itself and requires an ECU restart to initialize
-it again. After a test ends, the ordinary driver-demand path can resume. Use `X` when
+demand to zero; `X` stops VP37 itself until an ECU restart or a forced
+calibration from SerialConfigurator. After a test ends, the ordinary driver-demand path can resume. Use `X` when
 you need VP37 itself to remain stopped. See the [session and recording rules](guides/BENCH.md).
 Do not open a second serial owner while the viewer task owns the port.
 

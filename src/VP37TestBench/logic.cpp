@@ -161,7 +161,9 @@ void app_task1(void) {
   statusVariable1 = 1;
 
   if (VP37_isReady(&s_pump)) {
-    (void)VP37_setPositionDemandPercentage(&s_pump, vp37BenchDemandPercent());
+    const uint16_t limit = VP37_getPositionDemandLimitNormalized(&s_pump);
+    (void)VP37_setPositionDemandNormalized(&s_pump,
+                                           vp37BenchDemandCommand(limit));
   }
   VP37_process(&s_pump);
   updateAdjConnection();
@@ -206,7 +208,7 @@ static void callAtEverySecond(void) {
   hal_gpio_write(JH_HW_NODE_BOARD_STATUS_LED_PIN_OUT, s_alertBlink);
 }
 
-#define DISPLAY_LINES 6
+#define DISPLAY_LINES 7
 #define DISPLAY_VALUE_LEN 24
 #define ADJ_CONNECTION_RADIUS 4
 
@@ -257,10 +259,13 @@ static void updateDisplay(void) {
   VP37Status status;
   const bool fresh = VP37_readStatus(&s_pump, &status) == HAL_OK;
 
+  // After a forced calibration the pot sits at the top; the pump waits for
+  // it to come back to rest before it follows the demand.
   displayLine(0, "pump",
-              !fresh               ? "starting"
-              : status.initialized ? "running"
-                                   : "stopped");
+              !fresh                  ? "starting"
+              : !status.initialized   ? "stopped"
+              : vp37BenchDemandHeld() ? "pot to zero"
+                                      : "running");
   displayLine(1, "start status", VP37_initStatusName(benchStartStatus()));
   (void)snprintf(text, sizeof(text), "%lu",
                  (unsigned long)(fresh ? status.readCount : 0U));
@@ -274,8 +279,19 @@ static void updateDisplay(void) {
   (void)snprintf(text, sizeof(text), "%.1f V",
                  fresh ? status.supplyVolts : 0.0);
   displayLine(4, "supply", text);
-  (void)snprintf(text, sizeof(text), "%.0f %%", vp37BenchDemandPercent());
+  (void)snprintf(
+      text, sizeof(text), "%u / %u",
+      (unsigned)vp37BenchDemandNormalized(VP37_POSITION_NORMALIZED_MAX),
+      VP37_POSITION_NORMALIZED_MAX);
   displayLine(5, "demand pot", text);
+  uint16_t position;
+  if (VP37_readPositionNormalized(&s_pump, &position) == HAL_OK) {
+    (void)snprintf(text, sizeof(text), "%u / %u", (unsigned)position,
+                   VP37_POSITION_NORMALIZED_MAX);
+  } else {
+    (void)snprintf(text, sizeof(text), "unavailable");
+  }
+  displayLine(6, "position", text);
 
   drawAdjConnectionDot();
 }
@@ -283,9 +299,10 @@ static void updateDisplay(void) {
 static void updateValsForDebug(void) {
   VP37Status status;
   if (VP37_readStatus(&s_pump, &status) == HAL_OK) {
-    deb("VP37 bench init:%d frames:%lu ft:%.1f V:%.1f pot:%.0f",
+    deb("VP37 bench init:%d frames:%lu ft:%.1f V:%.1f pot:%u",
         status.initialized ? 1 : 0, (unsigned long)status.readCount,
-        status.fuelTempC, status.supplyVolts, vp37BenchDemandPercent());
+        status.fuelTempC, status.supplyVolts,
+        (unsigned)vp37BenchDemandNormalized(VP37_POSITION_NORMALIZED_MAX));
   } else {
     deb("VP37 bench pump not published yet");
   }

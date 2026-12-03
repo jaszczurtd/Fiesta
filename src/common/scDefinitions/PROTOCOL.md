@@ -49,6 +49,8 @@ through `SC_JASZCZURHAL_DIR`.
 | Flashing | `SC_REBOOT_BOOTLOADER` | yes |
 | Functional test reads (ECU, Clocks) | `SC_TEST_LIST`, `SC_TEST_INFO`, `SC_TEST_PARAM`, `SC_TEST_STATUS` | no |
 | Functional test control (ECU, Clocks) | `SC_TEST_SET`, `SC_TEST_RUN`, `SC_TEST_STOP`, `SC_TEST_SKIP` | yes |
+| VP37 calibration status (ECU) | `SC_VP37_CAL_STATUS` | no |
+| VP37 calibration control (ECU) | `SC_VP37_CAL_CLEAR`, `SC_VP37_CAL_RUN` | yes |
 
 `HELLO` returns the module name, firmware version, build id, and the device
 UID. The UID comes from `hal_get_device_uid_hex()`; the other values are
@@ -267,6 +269,72 @@ console has its own optional watch (`watch <ms>`, see the ECU README).
 An ECU built without tests answers `count=0`. Modules and older firmware
 without the commands answer `SC_UNKNOWN_CMD`. The host shows "No tests available"
 for both.
+
+## VP37 calibration
+
+The ECU reports its VP37 start-up calibration and lets the host delete the
+stored reference or run the calibration again. Every ECU variant offers these
+commands; Clocks answers `SC_UNKNOWN_CMD`.
+
+```text
+SC_VP37_CAL_STATUS -> SC_OK VP37_CAL state=ready result=ok attempts=1 stored=1 source=reused min=-1 mid=4108 max=8218 rest=34730 top=26511 ft_x10=200
+SC_VP37_CAL_CLEAR  -> SC_OK VP37_CAL_CLEAR
+SC_VP37_CAL_RUN    -> SC_OK VP37_CAL_RUN
+```
+
+- **State.** `calibrating` while the ECU measures the stroke, waits to repeat
+  an attempt, or has accepted `SC_VP37_CAL_RUN` and not finished it.
+  `ready` once the pump runs with a calibrated stroke. `stopped` when the
+  calibration gave up and the actuator drive stays off.
+- **Result.** The outcome of the latest attempt: `none` before the first
+  one, then `ok`, `already` (the pump was calibrated before), `baseline`
+  (the Adjustometer baseline was not ready), `pid` (the position controller
+  did not start), `failed` (the sweeps found no qualified stroke),
+  `interrupted` (the engine-speed interlock, the drive or an invalid reading
+  stopped it) or `output` (the actuator outputs are missing).
+  `attempts` counts the attempts of the current run.
+- **Stored reference.** `stored=1` while flash holds a reference for the next
+  start.
+- **Installed stroke.** `source` says where the stroke in use came from:
+  `measured` by one sweep without a usable fuel temperature, `learned` from
+  agreeing sweeps (`stored` shows whether flash took it), `reused` from the
+  stored reference, or `none` when the pump runs without one. With a stroke
+  the reply adds `min`, `mid` and `max`, signed Adjustometer frequencies
+  below its baseline, in Hz. With `learned` or `reused` it also adds the
+  reference: the Adjustometer frequencies `rest` and `top` the sweeps
+  measured at rest and at full stroke, in Hz, and the fuel temperature
+  `ft_x10` in tenths of a degree Celsius. A host ignores keys it does not
+  know.
+
+`SC_VP37_CAL_CLEAR` deletes the stored reference. The pump keeps the stroke
+it runs with, and the next start measures a new one. `SC_VP37_CAL_RUN` runs
+the full calibration now. It ignores the stored reference and saves the new
+one as soon as two sweeps agree. A run that fails before that leaves the old
+reference in flash; one stopped by the checks after the save, such as a Hall
+edge or stale feedback, keeps the new one. The ECU stops the pump for the
+run and starts it again with the new stroke. A run that gives up leaves the
+drive off until the next forced run or start.
+
+The calibration runs on the core that serves the configurator, so the ECU
+does not answer while an attempt runs: about 1.5 s, up to about 12 s when
+the sweeps time out, and up to 8 s more while the Adjustometer has no
+baseline. A run makes three attempts at most, a second apart, not counting
+those the engine-speed interlock interrupts. A host keeps
+the session, tolerates timeouts in that time, and polls
+`SC_VP37_CAL_STATUS` until `state` leaves `calibrating`.
+
+Both actions need an authenticated session and an engine at rest: 500 ms
+without a Hall edge. Refusals:
+
+- `SC_NOT_READY ENGINE_RUNNING`: the engine turns.
+- `SC_NOT_READY BUSY` (only `SC_VP37_CAL_RUN`): a calibration is already in
+  progress or waits to repeat, or a functional test runs.
+- `SC_NOT_READY STORAGE_FAILED` (only `SC_VP37_CAL_CLEAR`): the flash write
+  failed.
+
+While the ECU calibrates, it refuses functional tests with
+`SC_NOT_READY BUSY` and bench console test commands with a message. The
+console `X` ends the repeats and leaves the drive off.
 
 ## Device identity
 

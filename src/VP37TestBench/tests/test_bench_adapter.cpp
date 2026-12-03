@@ -1,12 +1,26 @@
 // The bench side of the VP37 module: the board services of
 // vp37_bench_adapter.c on the test stand's own hardware. The module's own
 // suite lives in src/common/vp37/tests/test_vp37.cpp.
+#include "../../common/vp37/vp37_internal.h"
 #include "hal/impl/.mock/hal_mock.h"
 #include "hardwareConfig.h"
 #include "unity.h"
 #include "vp37_bench_adapter.h"
 
+#include <hal/storage/hal_kv.h>
+
 static VP37Pump s_pump;
+
+// The storage the last start handed to the module, seen through the init
+// hook; the hook reports a calibrated start without any pump.
+static const VP37CalibrationStorage *s_startStorage;
+
+static VP37InitStatus recordStorage(VP37Pump *pump,
+                                    const VP37CalibrationStorage *storage) {
+  (void)pump;
+  s_startStorage = storage;
+  return VP37_INIT_OK;
+}
 
 void setUp(void) {
   hal_mock_set_millis(0);
@@ -19,6 +33,8 @@ void setUp(void) {
 void tearDown(void) {
   (void)VP37_currentScanStop();
   hal_mock_i2c_set_busy(false);
+  vp37BenchSetInitForTest(NULL);
+  hal_mock_adc_inject(JH_HW_NODE_VP37_SCAN_AUX_PIN_IN, 0);
 }
 
 void test_callbacks_cover_every_board_service(void) {
@@ -130,13 +146,87 @@ void test_adjustometer_transfer_reads_registers_over_the_bus(void) {
                         cb->adjustometerTransfer(0x02U, data, sizeof(data)));
 }
 
-void test_demand_percent_follows_the_pot(void) {
+void test_normalized_demand_follows_the_pot(void) {
+  const uint16_t limit = 3687;
   hal_mock_adc_inject(JH_HW_NODE_VP37_SCAN_AUX_PIN_IN, 0);
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, vp37BenchDemandPercent());
+  TEST_ASSERT_EQUAL_UINT16(0, vp37BenchDemandNormalized(limit));
   hal_mock_adc_inject(JH_HW_NODE_VP37_SCAN_AUX_PIN_IN, 4095);
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, 100.0f, vp37BenchDemandPercent());
+  TEST_ASSERT_EQUAL_UINT16(limit, vp37BenchDemandNormalized(limit));
   hal_mock_adc_inject(JH_HW_NODE_VP37_SCAN_AUX_PIN_IN, 2048);
-  TEST_ASSERT_FLOAT_WITHIN(0.1f, 50.0f, vp37BenchDemandPercent());
+  TEST_ASSERT_EQUAL_UINT16(1844, vp37BenchDemandNormalized(limit));
+}
+
+// Start with the pot at @p raw through the init hook; the start opens the
+// calibration store.
+static void startWithPot(int raw) {
+  hal_mock_adc_inject(JH_HW_NODE_VP37_SCAN_AUX_PIN_IN, raw);
+  vp37BenchSetInitForTest(recordStorage);
+  s_startStorage = NULL;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK, vp37BenchAdapterStart(&s_pump));
+  TEST_ASSERT_NOT_NULL(s_startStorage);
+  (void)VP37_currentScanStop();
+}
+
+void test_pot_at_the_top_measures_the_stroke_again(void) {
+  // Each start opens the store again; the host mock starts it empty, so
+  // every check below stays within one start.
+  const VP37CalibrationReference stored = {
+      .restHz = 120, .topHz = 7400, .fuelTempDeciC = 254};
+  VP37CalibrationReference read = {};
+
+  // A normal start reads the stored reference and saves a new one.
+  startWithPot(0);
+  TEST_ASSERT_FALSE(vp37BenchCalibrationForced());
+  TEST_ASSERT_EQUAL_INT(HAL_OK, s_startStorage->save(&stored));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, s_startStorage->load(&read));
+  TEST_ASSERT_EQUAL_INT32(7400, read.topHz);
+
+  // Just below the threshold the start stays normal.
+  startWithPot(VP37_BENCH_POT_FORCE_CAL_RAW - 1);
+  TEST_ASSERT_FALSE(vp37BenchCalibrationForced());
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_saveCalibrationToKv(&stored));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, s_startStorage->load(&read));
+
+  // The pot at the top: the start reads no reference although flash holds
+  // one, so the full sweeps run; the old one stays until a new one replaces
+  // it.
+  startWithPot(VP37_BENCH_POT_FORCE_CAL_RAW);
+  TEST_ASSERT_TRUE(vp37BenchCalibrationForced());
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_saveCalibrationToKv(&stored));
+  TEST_ASSERT_EQUAL_INT(HAL_ENOENT, s_startStorage->load(&read));
+  TEST_ASSERT_TRUE(VP37_hasCalibrationInKv());
+  TEST_ASSERT_TRUE(s_startStorage->allowed());
+  const VP37CalibrationReference measured = {
+      .restHz = 80, .topHz = 7350, .fuelTempDeciC = 231};
+  TEST_ASSERT_EQUAL_INT(HAL_OK, s_startStorage->save(&measured));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_loadCalibrationFromKv(&read));
+  TEST_ASSERT_EQUAL_INT32(7350, read.topHz);
+  TEST_ASSERT_EQUAL_INT16(231, read.fuelTempDeciC);
+}
+
+void test_demand_waits_for_the_pot_after_a_forced_calibration(void) {
+  const uint16_t limit = 3687;
+  startWithPot(VP37_BENCH_POT_RAW_MAX);
+  TEST_ASSERT_TRUE(vp37BenchDemandHeld());
+  // The pot still at the top would drive the actuator to the top.
+  TEST_ASSERT_EQUAL_UINT16(0, vp37BenchDemandCommand(limit));
+  hal_mock_adc_inject(JH_HW_NODE_VP37_SCAN_AUX_PIN_IN,
+                      VP37_BENCH_POT_REST_RAW + 1);
+  TEST_ASSERT_EQUAL_UINT16(0, vp37BenchDemandCommand(limit));
+  TEST_ASSERT_TRUE(vp37BenchDemandHeld());
+
+  // Back at rest the hold ends for good: the demand follows the pot again.
+  hal_mock_adc_inject(JH_HW_NODE_VP37_SCAN_AUX_PIN_IN, VP37_BENCH_POT_REST_RAW);
+  TEST_ASSERT_EQUAL_UINT16(vp37BenchDemandNormalized(limit),
+                           vp37BenchDemandCommand(limit));
+  TEST_ASSERT_FALSE(vp37BenchDemandHeld());
+  hal_mock_adc_inject(JH_HW_NODE_VP37_SCAN_AUX_PIN_IN, VP37_BENCH_POT_RAW_MAX);
+  TEST_ASSERT_EQUAL_UINT16(limit, vp37BenchDemandCommand(limit));
+
+  // A normal start holds nothing.
+  startWithPot(2048);
+  TEST_ASSERT_FALSE(vp37BenchDemandHeld());
+  TEST_ASSERT_EQUAL_UINT16(1844, vp37BenchDemandCommand(limit));
 }
 
 int main(void) {
@@ -148,6 +238,8 @@ int main(void) {
   RUN_TEST(test_restart_of_a_running_pump_leaves_the_drive_alone);
   RUN_TEST(test_restart_does_not_exhaust_the_pwm_pool);
   RUN_TEST(test_adjustometer_transfer_reads_registers_over_the_bus);
-  RUN_TEST(test_demand_percent_follows_the_pot);
+  RUN_TEST(test_normalized_demand_follows_the_pot);
+  RUN_TEST(test_pot_at_the_top_measures_the_stroke_again);
+  RUN_TEST(test_demand_waits_for_the_pot_after_a_forced_calibration);
   return UNITY_END();
 }

@@ -55,6 +55,8 @@ static void apply(float value) {
   s_output = value;
 }
 static const char *blocked() { return s_blocked ? "module_blocked" : nullptr; }
+static bool s_ready = true;
+static bool controllerReady() { return s_ready; }
 
 static const fiesta_test_t s_suite[] = {
     {1U, "fixture", "Session fixture", false, true, false, fixture, nullptr,
@@ -77,7 +79,7 @@ static const fiesta_test_t *suite(size_t *count) {
 static const fiesta_test_config_t s_config = {
     suite,   s_params, s_values, COUNTOF(s_params), 1000U,   nullptr,
     nullptr, cleanup,  apply,    nullptr,           blocked, nullptr,
-    nullptr, nullptr,  nullptr,
+    nullptr, nullptr,  nullptr,  controllerReady,
 };
 
 static bool tick() {
@@ -97,6 +99,7 @@ static void initialize(unsigned controller) {
   s_reason = nullptr;
   s_output = 0.0f;
   s_finish = s_blocked = false;
+  s_ready = true;
   s_fixtureResults = s_stepResults = 0U;
   s_fixtureToken = SC_TEST_RESULT_DONE;
   hal_mock_set_millis(0U);
@@ -297,6 +300,33 @@ static void sc_queue_and_interlock() {
   TEST_ASSERT_EQUAL_UINT(2U, s_cleanups);
 }
 
+// While another owner holds the output the controller role does not tick:
+// nothing is queued for it. Read-only console commands still answer.
+static void requests_refused_while_the_controller_is_not_ready() {
+  const auto *ops = fiesta_test_sc_ops();
+  s_ready = false;
+  TEST_ASSERT_EQUAL(HAL_ENOENT, ops->run(nullptr, "fixture"));
+  TEST_ASSERT_EQUAL(HAL_EBUSY, ops->run(nullptr, "steps"));
+  TEST_ASSERT_EQUAL(HAL_EBUSY, ops->stop(nullptr));
+  TEST_ASSERT_EQUAL(HAL_EBUSY, ops->skip(nullptr));
+  s_caller = s_session;
+  fiesta_test_console("run manual");
+  TEST_ASSERT_NOT_NULL(
+      strstr(hal_mock_serial_last_line(), "controller does not hold"));
+  fiesta_test_console("list");
+  events();
+  TEST_ASSERT_NOT_NULL(strstr(hal_mock_deb_last_line(), "TEST:"));
+  TEST_ASSERT_FALSE(tick());
+  TEST_ASSERT_EQUAL_UINT(0U, s_starts);
+
+  // Nothing waits in the queue: the first command after it counts.
+  s_ready = true;
+  TEST_ASSERT_EQUAL(HAL_OK, ops->run(nullptr, "steps"));
+  TEST_ASSERT_TRUE(tick());
+  TEST_ASSERT_EQUAL_UINT(1U, s_starts);
+  TEST_ASSERT_TRUE(fiesta_test_running());
+}
+
 // The console watch is off until the console arms it; then every console line
 // is contact, silence for the limit stops a console run with host_lost and
 // releases the output, SC runs keep their own keepalive, and "watch 0" disarms.
@@ -447,7 +477,7 @@ static const fiesta_test_t *limitSuite(size_t *count) {
 static void sequence_at_registry_limit() {
   static const fiesta_test_config_t config = {
       limitSuite, nullptr, nullptr, 0U,      1000U,   nullptr, nullptr, cleanup,
-      apply,      nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+      apply,      nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
   };
   for (size_t i = 0U; i < COUNTOF(s_limitSuite); ++i) {
     s_limitSuite[i] = s_suite[1];
@@ -482,6 +512,7 @@ int main() {
   RUN_TEST(results_follow_the_execution_role_and_fixture_publication);
   RUN_TEST(sc_supervision);
   RUN_TEST(sc_queue_and_interlock);
+  RUN_TEST(requests_refused_while_the_controller_is_not_ready);
   RUN_TEST(sc_session_end_survives_a_refused_run);
   RUN_TEST(parameters_and_console);
   RUN_TEST(console_watch);

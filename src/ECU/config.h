@@ -82,6 +82,23 @@
 #define ECU_SC_TESTS_KEEPALIVE_MS 3000U
 #endif
 
+/**
+ * @brief Pause between two VP37 start-up calibration attempts [ms].
+ * @note A repeat also waits until the engine has been still for the
+ * calibration interlock (RPM_calibrationAllowed()).
+ */
+#define ECU_VP37_START_RETRY_MS 1000U
+/**
+ * @brief Repeats of a VP37 start-up calibration that failed, or that a
+ * sensor, the drive or a transient stopped, with the engine still.
+ * @note An attempt costs core 0 about 1.5 s; one whose sweep windows time out
+ * up to about 12 s and three 80 % PWM sweeps, so the repeats are bounded;
+ * after the last one the pump stays stopped until a forced calibration or the
+ * next start. An attempt the engine-speed interlock interrupted is not counted:
+ * it ends at once and the engine cannot start without the pump.
+ */
+#define ECU_VP37_START_RETRIES 2U
+
 /** Supervisor demand descent step [percentage points] per update interval. */
 #define ENGINE_OP_DEMAND_RAMP_DOWN_STEP 2.9f
 /** Supervisor demand descent update interval [ms]. */

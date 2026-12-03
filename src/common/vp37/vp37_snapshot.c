@@ -15,6 +15,7 @@
 #define VP37_STATUS_INITIALIZED (1U << 0)
 #define VP37_STATUS_FUEL_TEMP_VALID (1U << 1)
 #define VP37_STATUS_FUEL_TEMP_FAULT (1U << 2)
+#define VP37_STATUS_POSITION_VALID (1U << 3)
 
 /* A copy starts at the sequence the first returns and stands when the second
  * accepts it; host tests interleave publications between the two. */
@@ -26,6 +27,7 @@ TESTABLE_STATIC bool VP37_snapshotEnd(const VP37Pump *self, uint32_t sequence);
 typedef union {
   float value;
   uint32_t bits;
+  int32_t position;
 #if VP37_TELEMETRY_ENABLED
   uint8_t bytes[sizeof(uint32_t)];
 #endif
@@ -118,15 +120,27 @@ void VP37_publish(VP37Pump *self) {
       ((self->feedback.lastStatus & ADJ_STATUS_FUEL_TEMP_BROKEN) != 0U);
   const bool fuelTempValid = (self->feedback.readCount != 0U) &&
                              !self->feedback.commFailed && !fuelTempFault;
+  const bool positionValid =
+      self->vp37Initialized && self->feedback.calibrationDone &&
+      self->feedback.positionValid && self->feedback.fresh &&
+      ((self->feedback.lastStatus &
+        (ADJ_STATUS_SIGNAL_LOST | ADJ_STATUS_BASELINE_PENDING)) == 0U);
   // Built from the fields alone: a struct copy would carry its padding.
   const uint32_t statusWords[VP37_STATUS_WORDS] = {
       [VP37_STATUS_WORD_FLAGS] =
           (self->vp37Initialized ? VP37_STATUS_INITIALIZED : 0U) |
           (fuelTempValid ? VP37_STATUS_FUEL_TEMP_VALID : 0U) |
-          (fuelTempFault ? VP37_STATUS_FUEL_TEMP_FAULT : 0U),
+          (fuelTempFault ? VP37_STATUS_FUEL_TEMP_FAULT : 0U) |
+          (positionValid ? VP37_STATUS_POSITION_VALID : 0U),
       [VP37_STATUS_WORD_READ_COUNT] = self->feedback.readCount,
       [VP37_STATUS_WORD_FUEL_TEMP] = VP37_floatBits(self->feedback.fuelTempC),
-      [VP37_STATUS_WORD_SUPPLY] = VP37_floatBits(self->feedback.supplyVolts)};
+      [VP37_STATUS_WORD_SUPPLY] = VP37_floatBits(self->feedback.supplyVolts),
+      [VP37_STATUS_WORD_POSITION] =
+          ((VP37Word){.position = self->feedback.position}).bits,
+      [VP37_STATUS_WORD_POSITION_MIN] =
+          ((VP37Word){.position = self->feedback.adjustMin}).bits,
+      [VP37_STATUS_WORD_POSITION_MAX] =
+          ((VP37Word){.position = self->feedback.adjustMax}).bits};
 #if VP37_TELEMETRY_ENABLED
   VP37_buildTelemetry(self, &s_telemetryStaging.value);
 #endif
@@ -230,6 +244,27 @@ hal_status_t VP37_readStatus(const VP37Pump *self, VP37Status *out) {
     }
   }
   return status;
+}
+
+hal_status_t VP37_readPositionNormalized(const VP37Pump *self,
+                                         uint16_t *value) {
+  if ((self == NULL) || (value == NULL)) {
+    return HAL_EINVAL;
+  }
+  uint32_t words[VP37_STATUS_WORDS];
+  const hal_status_t status = VP37_copyPublished(self, words, NULL);
+  if (status != HAL_OK) {
+    return status;
+  }
+  if ((words[VP37_STATUS_WORD_FLAGS] & VP37_STATUS_POSITION_VALID) == 0U) {
+    return HAL_ESTATE;
+  }
+  const VP37Word position = {.bits = words[VP37_STATUS_WORD_POSITION]};
+  const VP37Word min = {.bits = words[VP37_STATUS_WORD_POSITION_MIN]};
+  const VP37Word max = {.bits = words[VP37_STATUS_WORD_POSITION_MAX]};
+  *value =
+      VP37_normalizePosition(position.position, min.position, max.position);
+  return HAL_OK;
 }
 
 #if VP37_TELEMETRY_ENABLED

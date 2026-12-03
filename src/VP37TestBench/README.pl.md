@@ -9,10 +9,20 @@ projekcie ECU używa innego obrazu: [wariantu BENCH ECU](../ECU/README.pl.md).
 
 Sprawdź połączenia w [device_tree.json](device_tree.json), a zasilanie i pomiar bazowy według
 [instrukcji Adjustometera](../Adjustometer/README.pl.md). Otwórz folder `src/VP37TestBench` i
-użyj [wspólnej instrukcji builda](../../doc/BUILDING.pl.md). Start pompy obejmuje kalibrację
-i może poruszyć nastawnikiem.
+użyj [wspólnej instrukcji builda](../../doc/BUILDING.pl.md). Przy starcie
+pompa sprawdza odniesienie zapisane we flashu stanowiska. Ponowny pomiar może
+poruszyć nastawnikiem. Szczegóły opisuje [wspólna procedura
+startowa](../ECU/guides/CONTROL.pl.md#start-z-zapisaną-kalibracją).
 
-Położenie zadaje potencjometr. Zielona kropka ekranu potwierdza napływ ramek Adjustometera;
+Aby zmierzyć skok od nowa, np. po wymianie pompy, ustaw potencjometr na
+maksimum (co najmniej 95 % zakresu) przed włączeniem zasilania stanowiska.
+Start pominie wtedy zapisaną referencję, wykona pełne przejazdy i zapisze
+nową, gdy tylko dwa z nich się zgodzą. Pomiar, który nie uda się wcześniej,
+zostawia starą referencję we flashu. Dopóki nie cofniesz potencjometru do zera (najwyżej 5 % zakresu),
+ekran pokazuje `pot to zero`, a nastawnik nie podąża za potencjometrem.
+
+Potencjometr zadaje położenie w użytecznej części skoku. Ekran pokazuje
+położenie nastawnika we wspólnej skali 0-4096. Zielona kropka ekranu potwierdza napływ ramek Adjustometera;
 migająca czerwona oznacza ich brak. Moduł nie obsługuje SerialConfiguratora.
 
 ## Sprzęt i wykonanie

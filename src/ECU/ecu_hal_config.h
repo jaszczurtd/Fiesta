@@ -30,7 +30,7 @@
 #define HAL_ENABLE_ADC_SCAN /* Hardware-paced shunt/supply scan   */
 #define HAL_ENABLE_CRYPTO   /* hal_crypto + hal_sc_auth (SC link) */
 #define HAL_ENABLE_SERIAL_COMMANDS
-#define HAL_COMMAND_ROUTER_MAX_COMMANDS 24u /* SC surface (17) + headroom */
+#define HAL_COMMAND_ROUTER_MAX_COMMANDS 24u /* SC surface (20) + headroom */
 #define HAL_ENABLE_APP_TASK1
 
 /* Fund the 4 KiB console TX buffer and control events from ISR log storage;
@@ -52,8 +52,8 @@
 #define ECU_KV_SIZE (HAL_RP_FLASH_EEPROM_SIZE / 2u)
 #define HAL_KV_MAX_BANK_SIZE (ECU_KV_SIZE / 2u)
 /* Keys in use: DTC schema and marker, one flags word and one timestamp per
- * registry entry, the parameter blob and the bench counter; the index has
- * room for the registry to grow. */
+ * registry entry, the parameter blob, the bench counter and the optional
+ * VP37 reference; the index has room for the registry to grow. */
 #define HAL_KV_MAX_KEYS 64u
 
 #if (ECU_KV_SIZE % 8192u) != 0u ||                                             \

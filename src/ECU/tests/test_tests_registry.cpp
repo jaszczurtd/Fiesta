@@ -9,6 +9,7 @@
 #include "tests.h"
 #include "tests_workers.h"
 #include "unity.h"
+#include "vp37_adapter.h"
 #include "vp37_current.h"
 #include "vp37_internal.h"
 #include "vp37_tuning.h"
@@ -44,7 +45,8 @@ extern "C" float __wrap_testsWorkersManualStep(bool *finished) {
 }
 #endif
 
-void setUp(void) {}
+// Core 1 controls the pump, as after the start-up calibration.
+void setUp(void) { vp37AdapterGiveToControlForTest(); }
 
 /** @brief Release the controller each fixture allocates, so runs stay clean. */
 void tearDown(void) {

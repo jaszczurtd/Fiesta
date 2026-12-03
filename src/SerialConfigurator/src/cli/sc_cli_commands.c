@@ -12,6 +12,7 @@
 #include "sc_tests.h"
 #include "sc_text.h"
 #include "sc_time.h"
+#include "sc_vp37_cal.h"
 
 /* Detection opens a session on every module it finds (HELLO), and a module
  * mutes its debug log until SC_BYE. The last detection is kept here for
@@ -673,6 +674,114 @@ int sc_cli_command_test_stop(int argc, char *argv[]) {
 
 int sc_cli_command_test_skip(int argc, char *argv[]) {
   return run_test_action(argc, argv, "test-skip", sc_tests_skip);
+}
+
+/* ── VP37 calibration ─────────────────────────────────────────────── */
+
+int sc_cli_command_vp37_cal_status(int argc, char *argv[]) {
+  CliSelectors selectors;
+  if (!sc_cli_parse_selectors(argc, argv, 2, &selectors)) {
+    return 1;
+  }
+  ScCore core;
+  size_t index = 0u;
+  const int rc = detect_and_select(&selectors, &core, &index);
+  if (rc != 0) {
+    return rc;
+  }
+
+  ScVp37CalStatus status;
+  char err[512];
+  err[0] = '\0';
+  if (!sc_vp37_cal_get_status(&core, index, &status, err, sizeof(err))) {
+    fprintf(stderr, "[ERROR] vp37-cal-status: %s\n", err);
+    return 5;
+  }
+  if (!status.supported) {
+    fprintf(stderr, "[ERROR] vp37-cal-status: the firmware does not report "
+                    "the VP37 calibration.\n");
+    return 5;
+  }
+  char line[512];
+  sc_cli_format_vp37_cal_status(&status, line, sizeof(line));
+  printf("%s\n", line);
+  return 0;
+}
+
+int sc_cli_command_vp37_cal_clear(int argc, char *argv[]) {
+  CliSelectors selectors;
+  if (!sc_cli_parse_selectors(argc, argv, 2, &selectors)) {
+    return 1;
+  }
+  ScCore core;
+  char port_path[SC_PORT_PATH_MAX];
+  const int rc = detect_select_authenticate(&selectors, &core, NULL, port_path,
+                                            sizeof(port_path));
+  if (rc != 0) {
+    return rc;
+  }
+
+  char err[512];
+  err[0] = '\0';
+  const ScVp37CalActionStatus st =
+      sc_vp37_cal_clear(&core.transport, port_path, err, sizeof(err));
+  if (st != SC_VP37_CAL_ACTION_OK) {
+    fprintf(stderr, "[ERROR] vp37-cal-clear: %s - %s\n",
+            sc_vp37_cal_action_status_name(st), err);
+    return 6;
+  }
+  printf("[OK] saved VP37 reference deleted on %s; the pump keeps its stroke "
+         "until the next start, which measures a new one.\n",
+         port_path);
+  return 0;
+}
+
+int sc_cli_command_vp37_cal_run(int argc, char *argv[]) {
+  CliSelectors selectors;
+  if (!sc_cli_parse_selectors(argc, argv, 2, &selectors)) {
+    return 1;
+  }
+  ScCore core;
+  size_t index = 0u;
+  char port_path[SC_PORT_PATH_MAX];
+  const int rc = detect_select_authenticate(&selectors, &core, &index,
+                                            port_path, sizeof(port_path));
+  if (rc != 0) {
+    return rc;
+  }
+
+  char err[512];
+  err[0] = '\0';
+  const ScVp37CalActionStatus st =
+      sc_vp37_cal_run(&core.transport, port_path, err, sizeof(err));
+  if (st != SC_VP37_CAL_ACTION_OK) {
+    fprintf(stderr, "[ERROR] vp37-cal-run: %s - %s\n",
+            sc_vp37_cal_action_status_name(st), err);
+    return 6;
+  }
+  printf("[OK] VP37 calibration started on %s; the ECU does not answer while "
+         "it sweeps.\n",
+         port_path);
+  fflush(stdout);
+
+  ScVp37CalStatus status;
+  err[0] = '\0';
+  if (!sc_vp37_cal_wait(&core, index, SC_VP37_CAL_WAIT_TIMEOUT_MS, &status, err,
+                        sizeof(err))) {
+    fprintf(stderr, "[ERROR] vp37-cal-run: %s\n", err);
+    return 6;
+  }
+  char line[512];
+  sc_cli_format_vp37_cal_status(&status, line, sizeof(line));
+  printf("%s\n", line);
+  if (status.state != SC_VP37_CAL_READY) {
+    fprintf(stderr,
+            "[ERROR] vp37-cal-run: the calibration gave up (%s); the "
+            "actuator drive stays off.\n",
+            status.result);
+    return 6;
+  }
+  return 0;
 }
 
 static volatile sig_atomic_t s_test_interrupted = 0;

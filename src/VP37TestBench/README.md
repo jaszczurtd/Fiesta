@@ -10,9 +10,20 @@ viewer` uses a different image: [the ECU BENCH variant](../ECU/README.md).
 Check the wiring in [device_tree.json](device_tree.json) and follow the [Adjustometer
 procedure](../Adjustometer/README.md) for power and baseline acquisition. Open
 `src/VP37TestBench` and use the [shared build guide](../../doc/BUILDING.md). Pump startup
-includes calibration and can move the actuator.
+checks the reference stored in the stand's flash and can move the actuator
+when it needs a new measurement. See the [common startup
+procedure](../ECU/guides/CONTROL.md#retained-startup-calibration).
 
-The potentiometer sets demand. A green display dot confirms incoming Adjustometer frames;
+To measure the stroke again, for example after changing the pump, turn the
+potentiometer fully up (95 % of its travel or more) before you power the
+stand. The start then ignores the stored reference, runs the full sweeps and
+saves the new reference as soon as two of them agree. If the measurement
+fails before that, the old reference stays in flash. The screen shows `pot to zero` until you turn
+the potentiometer back to rest (5 % or less); only then does the actuator
+follow it.
+
+The potentiometer sets demand within the usable stroke. The screen reports
+actuator position on the common 0-4096 scale. A green display dot confirms incoming Adjustometer frames;
 blinking red means frames are missing. This module does not support SerialConfigurator.
 
 ## Hardware and execution

@@ -13,6 +13,7 @@ dostosowuje wynik do warunków elektrycznych.
 | --- | --- |
 | Żądane położenie, % | Udział użytecznego skoku. Domyślnie 100% żądania odpowiada 90% skalibrowanego skoku; granicę zmienia limit skoku fizycznego (`X13`). Nie jest to pomiar dawki paliwa w mg/skok. |
 | Położenie fizyczne, % | Udział pełnego skoku między skalibrowanym minimum a maksimum. Mapy i reguły górnego zakresu używają tej skali. |
+| Położenie znormalizowane, 0-4096 | Pełny skalibrowany skok w 4096 przedziałach. Kod firmware używa `VP37_readPositionNormalized()` i `VP37_setPositionDemandNormalized()`. Żądanie podąża za osią i podlega limitowi skoku fizycznego. |
 | Sygnał położenia i uchyb, Hz | Wielkość z czujnika częstotliwościowego Adjustometera: zablokowany baseline minus filtrowana częstotliwość. Rośnie, gdy nastawnik się podnosi, i może być ujemna. Próg uchybu w Hz nie jest częstotliwością pracy regulatora. |
 | PWM, Hz | Częstotliwość przełączania stopnia mocy: 200 Hz. |
 | PWM, counts | Wysterowanie w jednostkach regulatora; nie należy czytać go bezpośrednio jako procentu wypełnienia. |
@@ -62,10 +63,43 @@ bezwzględna zawinęłaby go w górę i skróciła oś. Odczyt z utratą sygnał
 z niegotowym baseline zostawia poprzednie położenie, a każdy z tych statusów
 zatrzymuje regulator.
 
-Kalibracja przy starcie mierzy dół przy wyłączonym wysterowaniu i górę przy
-80% PWM. Każdy koniec to średnia ze stabilnego okna sześciu odczytów po
-odrzuceniu skrajnych, a skok między nimi musi sięgać 6000 Hz. Kalibracja
-zapisuje też jako odniesienie średnią temperaturę paliwa z odczytów obu okien.
+### Start z zapisaną kalibracją
+
+ECU i VP37TestBench korzystają ze wspólnej procedury startowej. VP37 mierzy
+stabilne MIN przy wyłączonym napędzie i porównuje wynik z zapisem we flashu.
+Próg zgodności wynosi 40 Hz. W zakresie 22-34 °C VP37 przelicza referencję
+na bieżącą temperaturę paliwa. Poza zakresem modelu może użyć zmierzonej
+szerokości skoku, jeśli temperatury różnią się najwyżej o 1°C. Zakwalifikowany
+zakres zaczyna się w świeżym MIN. MIDDLE jest wyliczanym środkiem skoku.
+
+Brak, niezgodność lub odrzucenie rekordu uruchamia do trzech pełnych
+przejazdów. Każdy mierzy MIN, MAX przy 80% PWM i sprawdza powrót do
+stabilnego spoczynku. ECU zezwala na przejazd i zapis do flasha po co
+najmniej 500 ms bez impulsu z czujnika Halla. Dwie próby zgodne do 40 Hz
+pod względem częstotliwości MIN i szerokości skoku dają odniesienie dla
+następnego startu. Przy awarii czujnika temperatury VP37 może użyć świeżo
+zmierzonej osi na czas sesji i pomija zapis. Przy błędzie zapisu
+zakwalifikowana oś również pozostaje dostępna w bieżącej sesji.
+
+Jeśli Adjustometer nie poda baseline w wyznaczonym czasie, watchdog
+restartuje ECU. Do udanej kalibracji napęd pozostaje wyłączony, a wejście RPM
+działa. ECU powtarza próbę po sekundzie (`ECU_VP37_START_RETRY_MS`) i 500 ms
+bez impulsu z Halla. Próbę przerwaną przez blokadę obrotów ECU powtarza do
+skutku, bo silnik bez pompy i tak nie ruszy. Każdą inną nieudaną lub
+przerwaną próbę powtarza najwyżej dwa razy (`ECU_VP37_START_RETRIES`): każda
+zajmuje rdzeń obsługujący konsolę i konfigurator na około 1,5 s, a gdy
+przejazdy trafią na limity czasu, nawet na około 12 s. Po ostatniej pompa
+stoi do następnego startu albo wymuszonej kalibracji. Polecenie `X` w konsoli
+stanowiska kończy powtórki wcześniej. Sterowanie dawką rusza po udanej
+kalibracji.
+
+SerialConfigurator pokazuje ten stan w zakładce ECU. Stamtąd skasujesz
+zapisaną referencję albo wymusisz kalibrację, która ją pomija; zobacz
+[Kalibracja VP37](../../common/scDefinitions/PROTOCOL.pl.md#kalibracja-vp37).
+Wymuszona kalibracja zapisuje nową referencję, gdy tylko dwa przejazdy są
+zgodne. Przebieg, który nie uda się wcześniej, zostawia we flashu starą
+referencję. Ten, który zatrzymają sprawdzenia po zapisie, np. impuls z Halla
+albo nieświeże sprzężenie, zachowuje nową. W obu przypadkach pompa stoi.
 
 Oba końce przesuwają się z temperaturą paliwa: w danych ze stanowiska
 częstotliwość spoczynku spada o około 16 Hz/°C, a góry o około 9 Hz/°C,

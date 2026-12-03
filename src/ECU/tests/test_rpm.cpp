@@ -82,6 +82,57 @@ static void startCapture(uint64_t timeUs) {
   TEST_ASSERT_EQUAL_INT(HAL_OK, RPM_create());
 }
 
+#ifdef VP37
+void test_calibration_requires_armed_capture_and_half_second_without_edges(
+    void) {
+  hal_mock_gpio_set_current_core(1u);
+  TEST_ASSERT_EQUAL_INT(HAL_ESTATE, RPM_create());
+  hal_mock_set_micros64(1000000u);
+  TEST_ASSERT_FALSE(RPM_calibrationAllowed());
+
+  hal_mock_gpio_set_current_core(0u);
+  const uint64_t armedAt = UINT32_MAX - 100000u;
+  startCapture(armedAt);
+  hal_mock_set_micros64(armedAt + 499999u);
+  TEST_ASSERT_FALSE(RPM_calibrationAllowed());
+  hal_mock_set_micros64(armedAt + 500000u);
+  TEST_ASSERT_TRUE(RPM_calibrationAllowed());
+
+  const uint64_t edge = armedAt + 500001u;
+  hal_mock_set_micros64(edge);
+  // The interlock uses the interrupt even before RPM_process sees motion.
+  hal_mock_gpio_fire_interrupt(JH_HW_NODE_HALL_PIN_IN);
+  TEST_ASSERT_FALSE(RPM_calibrationAllowed());
+  hal_mock_set_micros64(edge + 499999u);
+  TEST_ASSERT_FALSE(RPM_calibrationAllowed());
+  hal_mock_set_micros64(edge + 500000u);
+  TEST_ASSERT_TRUE(RPM_calibrationAllowed());
+}
+
+void test_calibration_quiet_outlasts_the_microsecond_wrap(void) {
+  startCapture(1000000u);
+  const uint64_t edge = 2000000u;
+  edgeAt(edge);
+  TEST_ASSERT_FALSE(RPM_calibrationAllowed());
+  sampleAt(edge + 600000u);
+  TEST_ASSERT_TRUE(RPM_calibrationAllowed());
+
+  // 2^32 us later the 32-bit clock reads 100 ms after the edge again.
+  const uint64_t wrapped = edge + (1ull << 32) + 100000u;
+  sampleAt(wrapped);
+  TEST_ASSERT_TRUE(RPM_calibrationAllowed());
+
+  // The next edge ends the quiet at once, before RPM_process runs.
+  hal_mock_set_micros64(wrapped + 1000u);
+  RPM_interrupt(getRPMInstance());
+  TEST_ASSERT_FALSE(RPM_calibrationAllowed());
+  sampleAt(wrapped + 1000u + 499999u);
+  TEST_ASSERT_FALSE(RPM_calibrationAllowed());
+  sampleAt(wrapped + 1000u + 500000u);
+  TEST_ASSERT_TRUE(RPM_calibrationAllowed());
+}
+#endif
+
 void test_rpm_requires_two_edges_and_uses_actual_period(void) {
   startCapture(1000000u);
   sampleAt(2000000u);
@@ -239,6 +290,11 @@ int main(void) {
   RUN_TEST(test_rpm_create_on_mock_core0_registers_owned_irq);
   RUN_TEST(test_rpm_create_on_mock_core1_propagates_core_affinity_error);
   RUN_TEST(test_rpm_init_rejects_null_instance);
+#ifdef VP37
+  RUN_TEST(
+      test_calibration_requires_armed_capture_and_half_second_without_edges);
+  RUN_TEST(test_calibration_quiet_outlasts_the_microsecond_wrap);
+#endif
   RUN_TEST(test_rpm_requires_two_edges_and_uses_actual_period);
   RUN_TEST(test_rpm_rising_edges_are_independent_of_duty_cycle);
   RUN_TEST(test_rpm_averages_eight_periods_and_follows_a_speed_step);

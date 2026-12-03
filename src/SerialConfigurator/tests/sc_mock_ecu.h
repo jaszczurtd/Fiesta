@@ -6,7 +6,8 @@
  * authentication handshake and the SC_TEST_* commands the way the
  * firmware does (sc_command_handlers.c), with switches for the refusals.
  * It answers as the ECU, or as Clocks when @c clocks is set: five cluster
- * tests that share the step_ms parameter and report no actuator.
+ * tests that share the step_ms parameter and report no actuator. The ECU
+ * also answers the SC_VP37_CAL_* commands.
  * The handshake itself is exercised in test_sc_phase8_host.c; here any
  * SC_AUTH_PROVE is accepted.
  */
@@ -18,6 +19,14 @@
 #include "sc_transport.h"
 
 #define MOCK_PATH "/dev/mock/ttyACM0"
+
+/* SC_VP37_CAL_STATUS replies of the mock ECU. */
+#define MOCK_VP37_READY                                                        \
+  "SC_OK VP37_CAL state=ready result=ok attempts=1 stored=1 source=reused "    \
+  "min=-12 mid=388 max=789 rest=-15 top=786 ft_x10=254"
+#define MOCK_VP37_CALIBRATING                                                  \
+  "SC_OK VP37_CAL state=calibrating result=none attempts=0 stored=1 "          \
+  "source=none"
 
 typedef struct {
   bool clocks;         /* true: answer as Clocks instead of the ECU. */
@@ -35,6 +44,19 @@ typedef struct {
   unsigned skips;
   unsigned sent;
   const char *status_reply;
+  /* VP37 calibration (SC_VP37_CAL_*); Clocks never has it. */
+  bool vp37_compiled;      /* false: firmware without the commands. */
+  bool vp37_busy;          /* SC_VP37_CAL_RUN answers BUSY. */
+  bool vp37_storage_fails; /* SC_VP37_CAL_CLEAR answers STORAGE_FAILED. */
+  /* Status reads after a run: first this many fail on the transport (the
+   * ECU blocked by an attempt), then this many report calibrating, then
+   * vp37_status_reply. */
+  unsigned vp37_silent_polls;
+  unsigned vp37_calibrating_polls;
+  const char *vp37_status_reply;
+  unsigned vp37_status_reads; /* SC_VP37_CAL_STATUS commands received */
+  unsigned vp37_clears;       /* accepted SC_VP37_CAL_CLEAR */
+  unsigned vp37_runs;         /* accepted SC_VP37_CAL_RUN */
 } MockEcu;
 
 /** State of the one mock ECU; reset by sc_mock_ecu_reset(). */

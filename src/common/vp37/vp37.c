@@ -107,6 +107,9 @@ const char *VP37_initStatusName(VP37InitStatus status) {
   case VP37_INIT_OUTPUT_UNAVAILABLE:
     name = "no output";
     break;
+  case VP37_INIT_CALIBRATION_INTERRUPTED:
+    name = "cal interrupted";
+    break;
   default:
     name = "unknown";
     break;
@@ -115,6 +118,14 @@ const char *VP37_initStatusName(VP37InitStatus status) {
 }
 
 VP37InitStatus VP37_init(VP37Pump *self) {
+  return VP37_initWithCalibration(self, NULL);
+}
+
+VP37InitStatus VP37_initWithCalibration(VP37Pump *self,
+                                        const VP37CalibrationStorage *storage) {
+  if (self == NULL) {
+    return VP37_INIT_OUTPUT_UNAVAILABLE;
+  }
   if (self->vp37Initialized) {
     return VP37_INIT_ALREADY_INITIALIZED;
   }
@@ -123,6 +134,12 @@ VP37InitStatus VP37_init(VP37Pump *self) {
   }
   self->servicesFixed = true;
 
+  if (storage != NULL) {
+    self->feedback.calibrationDone = false;
+    self->callbacks.writeQuantityPwm(0);
+    self->callbacks.writeTimingPwm(0);
+    self->callbacks.setDriveEnabled(false);
+  }
   if (!VP37_waitForAdjustometerBaseline(self)) {
     derr_limited("VP37 init baseline",
                  "VP37 adjustometer baseline not ready, cannot initialize");
@@ -153,6 +170,8 @@ VP37InitStatus VP37_init(VP37Pump *self) {
   self->demand.target = 0;
   self->demand.targetValid = false;
   self->demand.countsDemand = false;
+  self->demand.normalizedDemand = false;
+  self->demand.normalizedRequest = 0U;
   self->demand.desired = 0;
   self->demand.desiredPosition = 0.0f;
   self->demand.desiredValid = false;
@@ -303,12 +322,26 @@ VP37InitStatus VP37_init(VP37Pump *self) {
 
   self->callbacks.writeTimingPwm(0);
 
-  if (!VP37_makeCalibration(self)) {
+  if (!VP37_startupCalibration(self, storage)) {
     (void)VP37_updateAdjustometerPosition(self);
     VP37_enableVP37(self, false);
-    return VP37_INIT_CALIBRATION_FAILED;
+    return self->feedback.calibrationInterrupted
+               ? VP37_INIT_CALIBRATION_INTERRUPTED
+               : VP37_INIT_CALIBRATION_FAILED;
   }
-  (void)VP37_updateAdjustometerPosition(self);
+  const uint32_t calibrationBaseline = self->adjustometer.last.baselineHz;
+  const bool feedbackRead = VP37_updateAdjustometerPosition(self);
+  if ((storage != NULL) &&
+      (!self->callbacks.driveAllowed() || !feedbackRead ||
+       !self->feedback.fresh ||
+       !VP37_readingHasPosition(&self->adjustometer.last) ||
+       ((self->adjustometer.last.status & ADJ_STATUS_VOLTAGE_BAD) != 0U) ||
+       (self->adjustometer.last.baselineHz != calibrationBaseline))) {
+    // The axis qualified; the conditions to hand it over did not hold.
+    self->feedback.calibrationDone = false;
+    self->feedback.calibrationInterrupted = true;
+    return VP37_INIT_CALIBRATION_INTERRUPTED;
+  }
   self->demand.targetValid = false;
   // Calibration leaves the actuator at the bottom, so the first demand ramps
   // from there. It used to jump straight to its target: a pedal already
@@ -413,6 +446,7 @@ static void VP37_publishDemand(VP37Pump *self, float percent, int32_t target,
                                bool counts) {
   self->demand.requestedPercent = percent;
   self->demand.countsDemand = counts;
+  self->demand.normalizedDemand = false;
   if (!self->demand.targetValid || (target != self->demand.target)) {
     // A target that changes again within the settle time is being tracked;
     // a lone rising step is a standing target from its first cycle. A lone
@@ -475,6 +509,54 @@ hal_status_t VP37_setPositionDemandValue(VP37Pump *self, int32_t value) {
     VP37_publishDemand(self, VP37_targetPercent(self, target), target, true);
   }
   return status;
+}
+
+uint16_t VP37_normalizePosition(int32_t position, int32_t min, int32_t max) {
+  const int64_t width = (int64_t)max - (int64_t)min;
+  if (width <= 0) {
+    return 0U;
+  }
+  const int64_t offset =
+      (int64_t)hal_constrain(position, min, max) - (int64_t)min;
+  const int64_t normalized =
+      ((offset * (int64_t)VP37_POSITION_NORMALIZED_MAX) + (width / 2)) / width;
+  return (uint16_t)normalized;
+}
+
+uint16_t VP37_getPositionDemandLimitNormalized(const VP37Pump *self) {
+  if (VP37_demandAcceptance(self) != HAL_OK) {
+    return 0U;
+  }
+  // Round up so asking for the limit reaches the precise existing cap.
+  return (uint16_t)ceilf(self->demand.physicalLimitPercent *
+                         ((float)VP37_POSITION_NORMALIZED_MAX / 100.0f));
+}
+
+static int32_t VP37_normalizedTarget(const VP37Pump *self, uint16_t value) {
+  const int32_t min = self->feedback.adjustMin;
+  const int64_t width = (int64_t)self->feedback.adjustMax - (int64_t)min;
+  const int64_t scale = (int64_t)VP37_POSITION_NORMALIZED_MAX;
+  const int64_t offset = ((width * (int64_t)value) + (scale / 2)) / scale;
+  return hal_constrain((int32_t)((int64_t)min + offset), min,
+                       VP37_demandTop(self));
+}
+
+hal_status_t VP37_setPositionDemandNormalized(VP37Pump *self, uint16_t value) {
+  if (value > VP37_POSITION_NORMALIZED_MAX) {
+    return HAL_EINVAL;
+  }
+  const hal_status_t status = VP37_demandAcceptance(self);
+  if (status != HAL_OK) {
+    return status;
+  }
+  if (self->feedback.adjustMax <= self->feedback.adjustMin) {
+    return HAL_ESTATE;
+  }
+  const int32_t target = VP37_normalizedTarget(self, value);
+  VP37_publishDemand(self, VP37_targetPercent(self, target), target, false);
+  self->demand.normalizedDemand = true;
+  self->demand.normalizedRequest = value;
+  return HAL_OK;
 }
 
 int32_t VP37_getPositionDemandMinValue(const VP37Pump *self) {
@@ -779,7 +861,8 @@ static void VP37_positionCycle(VP37Pump *self) {
  * @param self VP37 controller instance to update.
  * @note A percent demand keeps its place on the stroke, so its target is
  * mapped again from the stored percent. A counts demand keeps its counts,
- * clamped to the new range, and its percent follows. Neither counts as a new
+ * clamped to the new range, and its percent follows. A normalized demand
+ * keeps its share of the full stroke. None of these counts as a new
  * demand: the settle time and the tracking state stay as they are, so the
  * correction moves a standing target without disturbing the hold.
  */
@@ -787,7 +870,12 @@ static void VP37_followLimits(VP37Pump *self) {
   if (!self->demand.targetValid) {
     return;
   }
-  if (self->demand.countsDemand) {
+  if (self->demand.normalizedDemand) {
+    self->demand.target =
+        VP37_normalizedTarget(self, self->demand.normalizedRequest);
+    self->demand.requestedPercent =
+        VP37_targetPercent(self, self->demand.target);
+  } else if (self->demand.countsDemand) {
     self->demand.target = hal_constrain(
         self->demand.target, self->feedback.adjustMin, VP37_demandTop(self));
     self->demand.requestedPercent =

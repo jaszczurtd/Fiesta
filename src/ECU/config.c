@@ -16,6 +16,8 @@
 #include "../common/scDefinitions/sc_param_handlers.h"
 #include "../common/scDefinitions/sc_param_types.h"
 #include "../common/scDefinitions/sc_protocol.h"
+#include "ecuContext.h"
+#include "vp37_adapter.h"
 
 const char *err = "ERR";
 
@@ -382,12 +384,111 @@ static bool configSessionWritesReady(void *user) {
   return !s_loadPending;
 }
 
+/* ── VP37 start-up calibration for the configurator ───────────────────── */
+
+static const char *configVp37CalState(VP37AdapterCalState state) {
+  const char *token = SC_VP37_CAL_STATE_STOPPED;
+  switch (state) {
+  case VP37_ADAPTER_CAL_CALIBRATING:
+    token = SC_VP37_CAL_STATE_CALIBRATING;
+    break;
+  case VP37_ADAPTER_CAL_READY:
+    token = SC_VP37_CAL_STATE_READY;
+    break;
+  default:
+    break;
+  }
+  return token;
+}
+
+static const char *configVp37CalResult(VP37InitStatus result) {
+  const char *token = SC_VP37_CAL_RESULT_FAILED;
+  switch (result) {
+  case VP37_INIT_OK:
+    token = SC_VP37_CAL_RESULT_OK;
+    break;
+  case VP37_INIT_ALREADY_INITIALIZED:
+    token = SC_VP37_CAL_RESULT_ALREADY;
+    break;
+  case VP37_INIT_BASELINE_NOT_READY:
+    token = SC_VP37_CAL_RESULT_BASELINE;
+    break;
+  case VP37_INIT_PID_CREATE_FAILED:
+    token = SC_VP37_CAL_RESULT_PID;
+    break;
+  case VP37_INIT_CALIBRATION_INTERRUPTED:
+    token = SC_VP37_CAL_RESULT_INTERRUPTED;
+    break;
+  case VP37_INIT_OUTPUT_UNAVAILABLE:
+    token = SC_VP37_CAL_RESULT_OUTPUT;
+    break;
+  default:
+    break;
+  }
+  return token;
+}
+
+static const char *configVp37CalSource(VP37CalibrationSource source) {
+  const char *token = SC_VP37_CAL_SOURCE_NONE;
+  switch (source) {
+  case VP37_CAL_SOURCE_MEASURED:
+    token = SC_VP37_CAL_SOURCE_MEASURED;
+    break;
+  case VP37_CAL_SOURCE_LEARNED:
+    token = SC_VP37_CAL_SOURCE_LEARNED;
+    break;
+  case VP37_CAL_SOURCE_REUSED:
+    token = SC_VP37_CAL_SOURCE_REUSED;
+    break;
+  default:
+    break;
+  }
+  return token;
+}
+
+static void configVp37CalStatus(void *user, sc_command_vp37_cal_status_t *out) {
+  (void)user;
+  VP37AdapterCalInfo info;
+  vp37AdapterReadCalibration(&getECUContext()->injectionPump, &info);
+  *out = (sc_command_vp37_cal_status_t){0};
+  out->state = configVp37CalState(info.state);
+  out->result = info.attempted ? configVp37CalResult(info.result)
+                               : SC_VP37_CAL_RESULT_NONE;
+  out->source = configVp37CalSource(info.source);
+  out->attempts = info.attempts;
+  out->stored = info.stored;
+  out->axis_valid = info.source != VP37_CAL_SOURCE_NONE;
+  out->min = info.min;
+  out->mid = info.middle;
+  out->max = info.max;
+  out->reference_valid = (info.source == VP37_CAL_SOURCE_LEARNED) ||
+                         (info.source == VP37_CAL_SOURCE_REUSED);
+  out->rest_hz = info.restHz;
+  out->top_hz = info.topHz;
+  out->ft_x10 = info.ftDeciC;
+}
+
+static hal_status_t configVp37CalClear(void *user) {
+  (void)user;
+  return vp37AdapterClearCalibration();
+}
+
+static hal_status_t configVp37CalRun(void *user) {
+  (void)user;
+  return vp37AdapterRequestCalibration();
+}
+
 static void configSessionForwardNonSc(const char *line, void *user) {
   (void)user;
   tickTestsHandleSerialLine(line);
 }
 
 void configSessionInit(void) {
+  static const sc_command_vp37_cal_ops_t k_vp37CalOps = {
+      .status = configVp37CalStatus,
+      .clear = configVp37CalClear,
+      .run = configVp37CalRun,
+  };
   if (sc_config_session_stop(&s_sc, "ECU") != HAL_OK) {
     return;
   }
@@ -404,6 +505,7 @@ void configSessionInit(void) {
   serviceConfig.revert = configSessionRevert;
   serviceConfig.writes_ready = configSessionWritesReady;
   serviceConfig.tests = testsScOps();
+  serviceConfig.vp37_cal = &k_vp37CalOps;
   serviceConfig.allowed_sources =
       HAL_COMMAND_SOURCE_MASK(HAL_COMMAND_SOURCE_SERIAL_SESSION);
   (void)sc_config_session_start(&s_sc, &serviceConfig,

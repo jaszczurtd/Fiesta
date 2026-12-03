@@ -13,6 +13,24 @@ static VP37TraceSample VP37_controlSample(const VP37Telemetry *view);
 static void VP37_showControlSample(const VP37TraceSample *sample,
                                    const char *kind);
 
+static const char *VP37_calibrationSourceField(VP37CalibrationSource source) {
+  const char *field = " calsrc:none";
+  switch (source) {
+  case VP37_CAL_SOURCE_MEASURED:
+    field = " calsrc:measured";
+    break;
+  case VP37_CAL_SOURCE_LEARNED:
+    field = " calsrc:learned";
+    break;
+  case VP37_CAL_SOURCE_REUSED:
+    field = " calsrc:reused";
+    break;
+  default:
+    break;
+  }
+  return field;
+}
+
 void VP37_showDebug(const VP37Pump *self, const VP37Snapshot *snapshot) {
   (void)self;
   const VP37Telemetry *const view = &snapshot->telemetry;
@@ -25,9 +43,14 @@ void VP37_showDebug(const VP37Pump *self, const VP37Snapshot *snapshot) {
     const char *const activeTest = view->activeTestName;
     const char *const testName = (activeTest != NULL) ? activeTest : "none";
     const uint32_t cycleDelayMs = view->cyclicDelayMs;
+    const VP37CalibrationSource source = view->feedback.calibrationSource;
+    const char *const sourceField = VP37_calibrationSourceField(source);
+    const bool measured = source == VP37_CAL_SOURCE_MEASURED;
+    // Older registry importers expect "max:... V:..." in CFG-only records.
+    // Put the source next to derived limits to exclude them from that fallback.
     deb("VP37 CFG rev:266 kp:%.4f ki:%.4f kd:%.5f topkd:%.5f dkeff:%.5f "
         "tf:%.4f tu:%.1f "
-        "min:%d max:%d V:%.1f Vl:%.2f Ve:%.2f Vc:%.3f vg:%.4f vf:%.3f "
+        "min:%d max:%d%s V:%.1f Vl:%.2f Ve:%.2f Vc:%.3f vg:%.4f vf:%.3f "
         "vcor:%.4f t:%.1fC imax:%.1f tw:%.2f "
         "tcf:%.4f mode:position test:%s cyclic_ms:%lu slew:%.1f "
         "upper_slew:%.1f "
@@ -47,15 +70,15 @@ void VP37_showDebug(const VP37Pump *self, const VP37Snapshot *snapshot) {
         "rbrake:%u ileak:%u ibias:%.3f iphase:%u ipart:%.3f istart:%ld "
         "itau:%.3f ishare:%.3f ianchor:%.3f ihvalid:%u ihtar:%ld ihbias:%.3f "
         "ireuse:%u calmin:%ld calmax:%ld calft:%.1f calftok:%u ftlim:%u "
-        "mincor:%d maxcor:%d ftf:%.2f",
+        "mincor:%d maxcor:%d ftf:%.2f refrest:%ld reftop:%ld refft10:%d%s",
         view->pid.kp, view->pid.ki, view->pid.kd, view->pid.topKd,
         view->pid.effectiveKd, view->pid.tf, view->pidTimeUpdate,
         view->feedback.adjustMin, view->feedback.adjustMax,
-        view->supply.lastVolts, view->supply.localVolts,
-        view->supply.inputVolts, view->supply.heldVolts,
-        view->supply.localScale, VP37_VOLTAGE_FILTER_S, view->supply.correction,
-        view->thermal.lastFuelTemp, view->pid.integralLimit,
-        view->thermal.temperatureCompensationWeight,
+        measured ? "" : sourceField, view->supply.lastVolts,
+        view->supply.localVolts, view->supply.inputVolts,
+        view->supply.heldVolts, view->supply.localScale, VP37_VOLTAGE_FILTER_S,
+        view->supply.correction, view->thermal.lastFuelTemp,
+        view->pid.integralLimit, view->thermal.temperatureCompensationWeight,
         view->thermal.temperatureCorrection, testName,
         (unsigned long)cycleDelayMs, VP37_DESIRED_SLEW_PERCENT_PER_SECOND,
         VP37_DESIRED_UPPER_SLEW_PERCENT_PER_SECOND,
@@ -127,7 +150,10 @@ void VP37_showDebug(const VP37Pump *self, const VP37Snapshot *snapshot) {
         (unsigned)VP37_LIMIT_FT_CORRECTION_ENABLED,
         (int)view->feedback.limitCorrectionMin,
         (int)view->feedback.limitCorrectionMax,
-        (double)view->feedback.fuelTempFilteredC);
+        (double)view->feedback.fuelTempFilteredC,
+        (long)view->feedback.referenceRestHz,
+        (long)view->feedback.referenceTopHz,
+        (int)view->feedback.referenceFtDeciC, measured ? sourceField : "");
     const adjustometer_reading_t telemetry = view->adjustometer;
     deb("VP37 ADJ p:%d f:%luHz d:%ld v:%u ft:%d tc:%.1f s:%u bl:%lu ext:%d "
         "fl:0x%02x",
@@ -328,17 +354,19 @@ enum {
   VP37_TRACE_STREAM_READY
 };
 
-/* Each endpoint samples at most timeout / interval + 1 times. */
+/* A sweep retains MIN, MAX and the return to rest. The first slot holds
+ * the passive startup window; it needs the same format as a sweep. */
 enum {
-  VP37_CAL_TRACE_SAMPLES =
-      2U *
-      ((VP37_CALIBRATION_TIMEOUT_MS / VP37_CALIBRATION_SAMPLE_INTERVAL_MS) + 1U)
+  VP37_CAL_TRACE_SAMPLES = 3U * ((VP37_CALIBRATION_TIMEOUT_MS /
+                                  VP37_CALIBRATION_SAMPLE_INTERVAL_MS) +
+                                 1U),
+  VP37_CAL_TRACE_WINDOWS = VP37_CALIBRATION_ATTEMPTS + 1U
 };
 typedef struct {
   VP37CalibrationSample samples[VP37_CAL_TRACE_SAMPLES];
   VP37CalibrationResult result;
 } VP37CalibrationTrace;
-JB_STATIC_ASSERT(sizeof(VP37CalibrationTrace) <=
+JB_STATIC_ASSERT((sizeof(VP37CalibrationTrace) * VP37_CAL_TRACE_WINDOWS) <=
                      sizeof(VP37TraceSample) * VP37_TRACE_SAMPLES,
                  "Calibration must fit the existing trace buffer");
 typedef struct {
@@ -352,13 +380,15 @@ JB_STATIC_ASSERT(sizeof(VP37MetricTrace) <=
 static struct {
   union {
     VP37TraceSample samples[VP37_TRACE_SAMPLES];
-    VP37CalibrationTrace calibration;
+    VP37CalibrationTrace calibration[VP37_CAL_TRACE_WINDOWS];
     VP37MetricTrace metrics;
   } storage;
   uint32_t count; /**< Samples recorded; the control core's while recording. */
   uint32_t next;  /**< Next sample to read; the reading core's. */
   uint8_t state;  /**< VP37_TRACE_*, changed atomically. */
-  uint32_t completedCount; /**< Reading core: count handed to the console. */
+  uint8_t calibrationWrite; /**< Last sweep in the retained startup batch. */
+  uint8_t calibrationRead;  /**< Sweep being exported. */
+  uint32_t completedCount;  /**< Reading core: count handed to the console. */
   bool endPending; /**< Reading core: completion has not been consumed. */
 } s_trace;
 
@@ -584,41 +614,72 @@ void VP37_showMetricResult(const VP37MetricResult *result) {
       (unsigned long)result->lastSequence, result->overflow ? 1U : 0U);
 }
 
-hal_status_t VP37_calibrationTraceBegin(void) {
-  if (VP37_traceState() != VP37_TRACE_IDLE) {
-    return HAL_EBUSY;
-  }
+static void VP37_calibrationTraceStart(bool startupCheck) {
   s_trace.count = 0U;
-  s_trace.storage.calibration.result = (VP37CalibrationResult){0};
-  s_trace.storage.calibration.result.startedUs = hal_micros();
+  VP37CalibrationResult *const result =
+      &s_trace.storage.calibration[s_trace.calibrationWrite].result;
+  *result = (VP37CalibrationResult){.startedUs = hal_micros(),
+                                    .startupCheck = startupCheck};
   HAL_ATOMIC_STORE(&s_trace.state, (uint8_t)VP37_TRACE_CAL_RECORDING,
                    HAL_ATOMIC_RELEASE);
+}
+
+hal_status_t VP37_calibrationTraceBegin(bool startupCheck) {
+  const uint8_t state = VP37_traceState();
+  if ((state != VP37_TRACE_IDLE) &&
+      (!startupCheck || (state != VP37_TRACE_CAL_READY) ||
+       !s_trace.storage.calibration[0].result.startupCheck)) {
+    return HAL_EBUSY;
+  }
+  if ((state == VP37_TRACE_CAL_READY) &&
+      ((s_trace.calibrationRead != 0U) || (s_trace.next != 0U))) {
+    // The console and a retry share core 0 until the pump is ready.
+    deb("VP37 CAL REFERENCE interrupted:startup_retry");
+  }
+  s_trace.calibrationWrite = 0U;
+  s_trace.calibrationRead = 0U;
+  s_trace.next = 0U;
+  VP37_calibrationTraceStart(startupCheck);
+  return HAL_OK;
+}
+
+hal_status_t VP37_calibrationTraceAppend(void) {
+  // Only startup appends, before the console or control core takes over.
+  if ((VP37_traceState() != VP37_TRACE_CAL_READY) ||
+      ((s_trace.calibrationWrite + 1U) >= VP37_CAL_TRACE_WINDOWS)) {
+    return HAL_EBUSY;
+  }
+  ++s_trace.calibrationWrite;
+  VP37_calibrationTraceStart(false);
   return HAL_OK;
 }
 
 void VP37_calibrationTraceRecord(const adjustometer_reading_t *reading,
-                                 uint16_t pwm) {
+                                 uint16_t pwm, VP37CalibrationPhase phase) {
   if (VP37_traceState() != VP37_TRACE_CAL_RECORDING) {
     return;
   }
-  if (s_trace.count < COUNTOF(s_trace.storage.calibration.samples)) {
-    VP37CalibrationSample *const sample =
-        &s_trace.storage.calibration.samples[s_trace.count];
+  VP37CalibrationTrace *const trace =
+      &s_trace.storage.calibration[s_trace.calibrationWrite];
+  if (s_trace.count < COUNTOF(trace->samples)) {
+    VP37CalibrationSample *const sample = &trace->samples[s_trace.count];
     sample->reading = *reading;
     sample->us = hal_micros();
     sample->pwm = pwm;
+    sample->phase = (uint8_t)phase;
     s_trace.count++;
   } else {
-    s_trace.storage.calibration.result.overflow = true;
+    trace->result.overflow = true;
   }
 }
 
-void VP37_calibrationTraceEnd(const VP37Pump *self, bool minSettled,
-                              bool maxSettled) {
+void VP37_calibrationTraceMeasure(const VP37Pump *self, bool minSettled,
+                                  bool maxSettled) {
   if (VP37_traceState() == VP37_TRACE_CAL_RECORDING) {
-    VP37CalibrationResult *const result = &s_trace.storage.calibration.result;
-    result->finishedUs = hal_micros();
-    result->samples = s_trace.count;
+    VP37CalibrationResult *const result =
+        &s_trace.storage.calibration[s_trace.calibrationWrite].result;
+    result->sweepFinishedUs = hal_micros();
+    result->sweepSamples = s_trace.count;
     result->minimum =
         result->probe ? self->feedback.adjustMin : self->feedback.calibratedMin;
     result->maximum =
@@ -628,6 +689,28 @@ void VP37_calibrationTraceEnd(const VP37Pump *self, bool minSettled,
     result->minSettled = minSettled;
     result->maxSettled = maxSettled;
     result->valid = result->probe ? maxSettled : self->feedback.calibrationDone;
+  }
+}
+
+void VP37_calibrationTraceEnd(const VP37Pump *self, bool restSettled,
+                              int32_t restPosition) {
+  if (VP37_traceState() == VP37_TRACE_CAL_RECORDING) {
+    VP37CalibrationResult *const result =
+        &s_trace.storage.calibration[s_trace.calibrationWrite].result;
+    const VP37Feedback *const feedback = &self->feedback;
+    result->finishedUs = hal_micros();
+    result->samples = s_trace.count;
+    result->restSettled = restSettled;
+    result->restPosition = restPosition;
+    result->axisSource = feedback->calibrationSource;
+    if (result->axisSource != VP37_CAL_SOURCE_NONE) {
+      result->axisMin = feedback->calibratedMin;
+      result->axisMiddle = feedback->adjustMiddle;
+      result->axisMax = feedback->calibratedMax;
+      result->referenceRestHz = feedback->referenceRestHz;
+      result->referenceTopHz = feedback->referenceTopHz;
+      result->referenceFtDeciC = feedback->referenceFtDeciC;
+    }
     HAL_ATOMIC_STORE(&s_trace.state, (uint8_t)VP37_TRACE_CAL_READY,
                      HAL_ATOMIC_RELEASE);
   }
@@ -636,11 +719,13 @@ void VP37_calibrationTraceEnd(const VP37Pump *self, bool minSettled,
 void VP37_calibrationProbeEnd(const VP37Pump *self, uint16_t pwm, bool settled,
                               int32_t maximum) {
   if (VP37_traceState() == VP37_TRACE_CAL_RECORDING) {
-    VP37CalibrationResult *const result = &s_trace.storage.calibration.result;
+    VP37CalibrationResult *const result =
+        &s_trace.storage.calibration[s_trace.calibrationWrite].result;
     result->probe = true;
     result->probePwm = pwm;
     result->probeMaximum = maximum;
-    VP37_calibrationTraceEnd(self, false, settled);
+    VP37_calibrationTraceMeasure(self, false, settled);
+    VP37_calibrationTraceEnd(self, false, 0);
   }
 }
 
@@ -652,10 +737,15 @@ hal_status_t VP37_readCalibrationTrace(VP37CalibrationSample *sample) {
   if (state == VP37_TRACE_CAL_RECORDING) {
     return HAL_EAGAIN;
   }
-  if ((state != VP37_TRACE_CAL_READY) || (s_trace.next >= s_trace.count)) {
+  if (state != VP37_TRACE_CAL_READY) {
     return HAL_ENOENT;
   }
-  *sample = s_trace.storage.calibration.samples[s_trace.next];
+  const VP37CalibrationTrace *const trace =
+      &s_trace.storage.calibration[s_trace.calibrationRead];
+  if (s_trace.next >= trace->result.samples) {
+    return HAL_ENOENT;
+  }
+  *sample = trace->samples[s_trace.next];
   s_trace.next++;
   return HAL_OK;
 }
@@ -664,15 +754,41 @@ hal_status_t VP37_takeCalibrationResult(VP37CalibrationResult *result) {
   if (result == NULL) {
     return HAL_EINVAL;
   }
-  if ((VP37_traceState() != VP37_TRACE_CAL_READY) ||
-      (s_trace.next < s_trace.count)) {
+  if (VP37_traceState() != VP37_TRACE_CAL_READY) {
     return HAL_EAGAIN;
   }
-  *result = s_trace.storage.calibration.result;
+  const VP37CalibrationResult *const retained =
+      &s_trace.storage.calibration[s_trace.calibrationRead].result;
+  if (s_trace.next < retained->samples) {
+    return HAL_EAGAIN;
+  }
+  *result = *retained;
   s_trace.next = 0U;
-  HAL_ATOMIC_STORE(&s_trace.state, (uint8_t)VP37_TRACE_IDLE,
-                   HAL_ATOMIC_RELEASE);
+  if (s_trace.calibrationRead < s_trace.calibrationWrite) {
+    ++s_trace.calibrationRead;
+  } else {
+    HAL_ATOMIC_STORE(&s_trace.state, (uint8_t)VP37_TRACE_IDLE,
+                     HAL_ATOMIC_RELEASE);
+  }
   return HAL_OK;
+}
+
+static const char *VP37_calibrationPhaseName(uint8_t phase) {
+  const char *name = "MIN";
+  switch (phase) {
+  case VP37_CAL_PHASE_MAX:
+    name = "MAX";
+    break;
+  case VP37_CAL_PHASE_START:
+    name = "START";
+    break;
+  case VP37_CAL_PHASE_RETURN:
+    name = "RETURN";
+    break;
+  default:
+    break;
+  }
+  return name;
 }
 
 void VP37_showCalibration(void) {
@@ -685,7 +801,7 @@ void VP37_showCalibration(void) {
     return;
   }
   const VP37CalibrationResult *const retained =
-      &s_trace.storage.calibration.result;
+      &s_trace.storage.calibration[s_trace.calibrationRead].result;
   const bool probe = retained->probe;
   if (probe && s_trace.next == 0U) {
     deb("VP37 CALPROBE begin us:%lu pwm:%u min:%ld max:%ld",
@@ -708,17 +824,19 @@ void VP37_showCalibration(void) {
       continue;
     }
     // adj is the signed position the estimator uses; p is the Adjustometer's
-    // own magnitude after its zero hold.
-    deb("VP37 CAL us:%lu phase:%s pwm:%u adj:%ld hzraw:%lu hz:%lu bl:%lu "
+    // own magnitude after its zero hold. Keep the MIN/MAX export compatible.
+    const bool referenceWindow = (sample.phase == VP37_CAL_PHASE_START) ||
+                                 (sample.phase == VP37_CAL_PHASE_RETURN);
+    deb("VP37 CAL%s us:%lu phase:%s pwm:%u adj:%ld hzraw:%lu hz:%lu bl:%lu "
         "sn:%lu su:%lu age:%u st:%u io:%d comm:%u fresh:%u v:%u ft:%d p:%d",
-        (unsigned long)sample.us, sample.pwm == 0U ? "MIN" : "MAX",
-        (unsigned int)sample.pwm, (long)VP37_readingPosition(r),
-        (unsigned long)r->rawHz, (unsigned long)r->signalHz,
-        (unsigned long)r->baselineHz, (unsigned long)r->sampleNumber,
-        (unsigned long)r->measuredUs, (unsigned int)r->ageUs,
-        (unsigned int)r->status, (int)r->readStatus, r->commOk ? 1U : 0U,
-        r->feedbackFresh ? 1U : 0U, (unsigned int)r->voltageRaw,
-        (int)r->fuelTempC, (int)r->pulseHz);
+        referenceWindow ? " REFERENCE" : "", (unsigned long)sample.us,
+        VP37_calibrationPhaseName(sample.phase), (unsigned int)sample.pwm,
+        (long)VP37_readingPosition(r), (unsigned long)r->rawHz,
+        (unsigned long)r->signalHz, (unsigned long)r->baselineHz,
+        (unsigned long)r->sampleNumber, (unsigned long)r->measuredUs,
+        (unsigned int)r->ageUs, (unsigned int)r->status, (int)r->readStatus,
+        r->commOk ? 1U : 0U, r->feedbackFresh ? 1U : 0U,
+        (unsigned int)r->voltageRaw, (int)r->fuelTempC, (int)r->pulseHz);
   }
   VP37CalibrationResult result;
   if (VP37_takeCalibrationResult(&result) == HAL_OK) {
@@ -731,14 +849,35 @@ void VP37_showCalibration(void) {
           (unsigned long)result.samples, result.overflow ? 1U : 0U);
       return;
     }
+    if (result.startupCheck) {
+      deb("VP37 CAL REFERENCE END start:%lu end:%lu samples:%lu restok:%u "
+          "rest:%ld%s axismin:%ld axismid:%ld axismax:%ld "
+          "refrest:%ld reftop:%ld refft10:%d overflow:%u",
+          (unsigned long)result.startedUs, (unsigned long)result.finishedUs,
+          (unsigned long)result.samples, result.restSettled ? 1U : 0U,
+          (long)result.restPosition,
+          VP37_calibrationSourceField(result.axisSource), (long)result.axisMin,
+          (long)result.axisMiddle, (long)result.axisMax,
+          (long)result.referenceRestHz, (long)result.referenceTopHz,
+          (int)result.referenceFtDeciC, result.overflow ? 1U : 0U);
+      return;
+    }
     deb("VP37 CAL END start:%lu end:%lu samples:%lu min:%ld max:%ld "
-        "minok:%u maxok:%u valid:%u overflow:%u pwm:0 calft:%.1f calftok:%u",
-        (unsigned long)result.startedUs, (unsigned long)result.finishedUs,
-        (unsigned long)result.samples, (long)result.minimum,
+        "minok:%u maxok:%u valid:%u overflow:%u pwm:0 calft:%.1f calftok:%u "
+        "return_end:%lu rest_samples:%lu restok:%u rest:%ld%s "
+        "axismin:%ld axismid:%ld axismax:%ld refrest:%ld reftop:%ld refft10:%d",
+        (unsigned long)result.startedUs, (unsigned long)result.sweepFinishedUs,
+        (unsigned long)result.sweepSamples, (long)result.minimum,
         (long)result.maximum, result.minSettled ? 1U : 0U,
         result.maxSettled ? 1U : 0U, result.valid ? 1U : 0U,
         result.overflow ? 1U : 0U, (double)result.fuelTempDeciC * 0.1,
-        result.fuelTempValid ? 1U : 0U);
+        result.fuelTempValid ? 1U : 0U, (unsigned long)result.finishedUs,
+        (unsigned long)(result.samples - result.sweepSamples),
+        result.restSettled ? 1U : 0U, (long)result.restPosition,
+        VP37_calibrationSourceField(result.axisSource), (long)result.axisMin,
+        (long)result.axisMiddle, (long)result.axisMax,
+        (long)result.referenceRestHz, (long)result.referenceTopHz,
+        (int)result.referenceFtDeciC);
   }
 }
 

@@ -765,6 +765,15 @@ void fiesta_test_reply(uint8_t code, uint32_t value, uint32_t detail) {
 
 uint32_t fiesta_test_active_id(void) { return s_active; }
 
+bool fiesta_test_running(void) {
+  uint32_t active = FIESTA_TEST_NONE;
+  if (s_initialized && scLock()) {
+    active = s_published.active;
+    hal_mutex_unlock(s_scMutex);
+  }
+  return active != FIESTA_TEST_NONE;
+}
+
 void fiesta_test_session_ended(void) {
   (void)HAL_ATOMIC_FETCH_ADD(&s_scSessionEnds, 1U, HAL_ATOMIC_RELEASE);
 }
@@ -964,6 +973,10 @@ void fiesta_test_console(const char *line) {
       s_consoleMetadata |= TESTS_METADATA_PARAMS;
       return;
     }
+  }
+  if ((s_config->controller_ready != NULL) && !s_config->controller_ready()) {
+    derr("Test command refused: the controller does not hold the output");
+    return;
   }
   const hal_status_t status = queueCommand(line);
   if (status == HAL_EBUSY) {
@@ -1210,6 +1223,11 @@ static hal_status_t scSetParam(void *user, const char *id, int32_t value) {
                                : HAL_ENOENT;
 }
 
+/** @brief Whether the controller role ticks and takes queued requests. */
+static bool controllerReady(void) {
+  return (s_config->controller_ready == NULL) || s_config->controller_ready();
+}
+
 static hal_status_t scRun(void *user, const char *name) {
   (void)user;
   if (!s_initialized) {
@@ -1224,6 +1242,9 @@ static hal_status_t scRun(void *user, const char *name) {
   if ((s_config->sc_blocked != NULL) && (s_config->sc_blocked() != NULL)) {
     return HAL_EPERM;
   }
+  if (!controllerReady()) {
+    return HAL_EBUSY;
+  }
   return sequence ? scQueue(SC_REQUEST_SEQUENCE, FIESTA_TEST_NONE)
                   : scQueue(SC_REQUEST_RUN, entry->id);
 }
@@ -1231,13 +1252,15 @@ static hal_status_t scRun(void *user, const char *name) {
 static hal_status_t scStop(void *user) {
   (void)user;
   scTouch();
-  return scQueue(SC_REQUEST_STOP, FIESTA_TEST_NONE);
+  return controllerReady() ? scQueue(SC_REQUEST_STOP, FIESTA_TEST_NONE)
+                           : HAL_EBUSY;
 }
 
 static hal_status_t scSkip(void *user) {
   (void)user;
   scTouch();
-  return scQueue(SC_REQUEST_SKIP, FIESTA_TEST_NONE);
+  return controllerReady() ? scQueue(SC_REQUEST_SKIP, FIESTA_TEST_NONE)
+                           : HAL_EBUSY;
 }
 
 static void scStatus(void *user, sc_command_test_status_t *out) {

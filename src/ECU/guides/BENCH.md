@@ -14,9 +14,16 @@ Send commands through the console that owns the port. Do not open another monito
 | Inspect tests and parameters | `list`, `params` | Read-only; does not start a test. |
 | Supervise a console session | `watch <ms>` | 1000-600000 ms; every line renews it. Disabled after restart. |
 | End a test | `stop` | Ends the test and releases its outputs; ECU clears test demand. |
-| Stop VP37 drive | `X` | Stops the pump; restart ECU to initialize it again. |
+| Stop VP37 drive | `X` | Stops the pump, during the startup calibration also its repeats. The pump stays stopped until the next start or a forced calibration. |
+| Clear the saved VP37 reference | `calclear` | Stop the RPM signal first. The running pump keeps its stroke; the next start, or a forced calibration from SerialConfigurator, learns it again. |
 | Request rest | `S0` | The controller continues running and can record steps at zero demand. |
 | Record a complete run | `B2`, then `B0` | Starts and ends the stream; drain and validate its completion record. |
+
+While the ECU calibrates the stroke, at startup, between repeats or in a
+forced calibration, the control core does not hold the pump. The console
+then refuses test commands with `Test command refused: the controller does
+not hold the output`; `help`, `list`, `params`, `X` and `calclear` still
+work. Configurator tests get `SC_NOT_READY BUSY` in that time.
 
 ## Reading tuning parameters
 
@@ -129,28 +136,52 @@ mechanical stability; upper-position holds and motion need hardware validation.
 
 `min` and `max` in `VP37 CFG` are the stroke limits in effect, after the
 fuel-temperature correction described in the [control guide](CONTROL.md#calibrated-stroke-and-fuel-temperature).
-`calmin` and `calmax` give the endpoints the calibration measured, `calft`
-its reference fuel temperature in °C (meaningful with `calftok:1`), `ftf`
+`calmin` and `calmax` give the installed endpoints at `calft` in °C
+(meaningful with `calftok:1`). `calsrc` reports `measured` for endpoints
+from a single sweep, `learned` for the averaged reference anchored at the
+measured return position, and `reused` for the flash reference anchored at
+the measured startup position. `refrest` and `reftop` are the source
+reference frequencies in Hz, and `refft10` is their fuel temperature in
+tenths of a degree. These three fields are zero for `measured`. `ftf` gives
 the low-passed fuel temperature the correction follows, in °C, and `mincor`
 and `maxcor` the corrections in effect, in Hz. `ftlim:1` means the
 image follows the fuel temperature; with `ftlim:0` both corrections stay at
 zero. Positions in Hz (`tar`, `des`, `adj` and the limits) are signed.
 
+ECU BENCH uses the same [startup calibration](CONTROL.md#retained-startup-calibration)
+as the car image. For a full calibration recording, stop the RPM signal,
+send `S0`, `stop`, `X` and `calclear`, and check for `VP37 calclear: HAL_OK`
+before recording the restart. The restart learns the stroke with the Hall
+interlock active. Use this sequence after a mechanical adjustment or for a
+recording that requires a freshly measured MAX.
+
 ## Recording calibration and control steps
 
-During startup calibration the bench image uses the same storage for every
-MIN/MAX qualification sample. After USB connects, `VP37 CAL` lines export
+The bench image retains every sample of the startup, MIN, MAX and return
+windows. After USB connects, `VP37 CAL` lines export the MIN and MAX samples,
+and `VP37 CAL REFERENCE` lines export `phase:START` and `phase:RETURN`.
+The lines give
 the signed position the estimator uses (`adj`, baseline minus filtered
 frequency), raw and filtered frequencies, baseline, sample number,
 both clocks, freshness, status, applied PWM, supply voltage in 0.1 V, fuel
 temperature in degrees C and the Adjustometer's zero-held magnitude (`p`).
-`VP37 CAL END` reports the sample count, the measured endpoints (zero for an
-endpoint that did not settle, so read `minok` and `maxok`), validity, any
-buffer overflow and the reference fuel temperature (`calft`, `calftok`).
-The current estimator's window
-and timeout settings are defined in `vp37_config.h`. The normal `VP37 C`
-stream shows the return to rest after calibration; calibration does not
-sample current. Normal RAM capture remains busy until this export finishes.
+Each `VP37 CAL END` reports the MIN/MAX sample count, the measured endpoints
+(zero for an endpoint that did not settle, so read `minok` and `maxok`), validity, any
+buffer overflow and fuel temperature of the sweep (`calft`, `calftok`).
+`rest_samples`, `restok`, `rest` and `return_end` describe the return
+window. `VP37 CAL REFERENCE END` reports the passive startup window. Both
+completion lines give `calsrc`, the installed `axismin`, `axismid`,
+`axismax` and the reference values when an axis is selected. `calsrc:none`
+means the window supplied no final axis. Use the MIN and MAX from
+`VP37 CAL END` for the registry of measured strokes. A `CFG` with
+`calsrc:reused` describes a restart from the same reference.
+
+See `vp37_config.h` for window size and timeouts. Calibration captures
+position and supply voltage. It shares RAM with the other capture modes,
+which become available after the console drains the export.
+A startup retry retains its own samples and reports
+`VP37 CAL REFERENCE interrupted:startup_retry` if it replaces an export
+that the console had begun sending.
 
 For metrics covering a complete run, send `B2` to start a stream and `B0`
 to finish it. The control core records every step in the trace buffer while

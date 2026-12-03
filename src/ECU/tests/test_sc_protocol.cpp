@@ -2,15 +2,19 @@
 
 #include "../../common/scDefinitions/sc_fiesta_module_tokens.h"
 #include "../../common/tests/sc_session_test_support.h"
+#include "../../common/vp37/vp37_internal.h"
 #include "config.h"
 #include "dtcManager.h"
+#include "ecuContext.h"
 #include "hal/impl/.mock/hal_mock.h"
 #include "hal/security/hal_sc_auth.h"
 #include "hal/serial/hal_serial_frame.h"
 #include "hal/storage/hal_eeprom.h"
 #include "hal/storage/hal_kv.h"
 #include "hal/system/hal_system.h"
+#include "sensors.h"
 #include "testable/ecuParams_testable.h"
+#include "vp37_adapter.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -459,6 +463,58 @@ void test_test_commands_are_absent_without_the_test_registry(void) {
   TEST_ASSERT_EQUAL_STRING("SC_UNKNOWN_CMD", response);
 }
 
+static VP37InitStatus s_vp37InitResult;
+
+/* Stands in for the calibration. The feedback always holds a stroke; only a
+ * start that succeeds installs it, as reused from flash. */
+static VP37InitStatus scriptedVp37Init(VP37Pump *pump,
+                                       const VP37CalibrationStorage *storage) {
+  (void)storage;
+  const bool started = s_vp37InitResult == VP37_INIT_OK;
+  pump->vp37Initialized = started;
+  pump->feedback.calibrationDone = started;
+  pump->feedback.calibrationSource =
+      started ? VP37_CAL_SOURCE_REUSED : VP37_CAL_SOURCE_NONE;
+  pump->feedback.adjustMin = -12;
+  pump->feedback.adjustMiddle = 4103;
+  pump->feedback.adjustMax = 8218;
+  pump->feedback.referenceRestHz = 34730;
+  pump->feedback.referenceTopHz = 26511;
+  pump->feedback.referenceFtDeciC = 200;
+  VP37_publish(pump);
+  return s_vp37InitResult;
+}
+
+void test_vp37_calibration_status_reports_the_installed_stroke(void) {
+  vp37AdapterResetForTest();
+  VP37Pump *pump = &getECUContext()->injectionPump;
+  *pump = VP37Pump{};
+  pwm_init();
+  vp37AdapterSetInitForTest(scriptedVp37Init);
+  performHello();
+  // Core 0 holds the pump until the first attempt ends: no stroke yet.
+  TEST_ASSERT_EQUAL_STRING("SC_OK VP37_CAL state=calibrating result=none "
+                           "attempts=0 stored=0 source=none",
+                           sendSerialLine("SC_VP37_CAL_STATUS\n"));
+  // A start that gives up reports no stroke, whatever the feedback holds.
+  s_vp37InitResult = VP37_INIT_PID_CREATE_FAILED;
+  (void)vp37AdapterStartupBegin(pump);
+  TEST_ASSERT_EQUAL_STRING("SC_OK VP37_CAL state=stopped result=pid "
+                           "attempts=1 stored=0 source=none",
+                           sendSerialLine("SC_VP37_CAL_STATUS\n"));
+  vp37AdapterResetForTest(); // also forgets the scripted calibration
+  vp37AdapterSetInitForTest(scriptedVp37Init);
+  *pump = VP37Pump{};
+  s_vp37InitResult = VP37_INIT_OK;
+  (void)vp37AdapterStartupBegin(pump);
+  TEST_ASSERT_EQUAL_STRING("SC_OK VP37_CAL state=ready result=ok attempts=1 "
+                           "stored=0 source=reused min=-12 mid=4103 max=8218 "
+                           "rest=34730 top=26511 ft_x10=200",
+                           sendSerialLine("SC_VP37_CAL_STATUS\n"));
+  vp37AdapterSetInitForTest(NULL);
+  vp37AdapterResetForTest();
+}
+
 int main(void) {
   /* Phase 8.3 brought a production caller of ecuParamsPersist (the
    * SC_COMMIT_PARAMS branch), so KV-backed persistence has to work
@@ -506,6 +562,7 @@ int main(void) {
   RUN_TEST(test_sc_writes_wait_for_parameter_storage_recovery);
   RUN_TEST(test_session_end_is_reported_to_the_test_registry);
   RUN_TEST(test_test_commands_are_absent_without_the_test_registry);
+  RUN_TEST(test_vp37_calibration_status_reports_the_installed_stroke);
 
   return UNITY_END();
 }

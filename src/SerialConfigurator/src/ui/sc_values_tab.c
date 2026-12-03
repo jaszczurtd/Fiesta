@@ -11,6 +11,7 @@
 #include "sc_protocol.h"
 #include "sc_rtc_clock_params.h"
 #include "sc_tests_tab.h"
+#include "sc_vp37_cal_tab.h"
 #include <hal/core/hal_array.h>
 
 /* ── Per-row + per-subtab state, attached to widgets via
@@ -1153,16 +1154,27 @@ void sc_values_tab_rebuild(AppState *state, bool detected_any) {
       continue;
     }
     GtkWidget *page = build_module_subtab(state, i);
-    if (sc_core_module_has_tests(i)) {
+    const bool has_tests = sc_core_module_has_tests(i);
+    /* The ECU drives the VP37 pump and reports its start-up calibration. */
+    const bool has_vp37 = strcmp(st->display_name, SC_MODULE_ECU) == 0;
+    if (has_tests || has_vp37) {
       /* A module that runs functional tests (ECU, Clocks) gets a page
-       * split into the parameter form and the tests the firmware reports. */
+       * split into the parameter form and the tests the firmware reports;
+       * the ECU also gets its VP37 calibration. */
       GtkWidget *inner = gtk_notebook_new();
       gtk_notebook_append_page(
           GTK_NOTEBOOK(inner), page,
           gtk_label_new(sc_i18n_string_get(SC_I18N_VALUES_SUBTAB_SETTINGS)));
-      gtk_notebook_append_page(
-          GTK_NOTEBOOK(inner), sc_tests_tab_build(state, i),
-          gtk_label_new(sc_i18n_string_get(SC_I18N_VALUES_SUBTAB_TESTS)));
+      if (has_tests) {
+        gtk_notebook_append_page(
+            GTK_NOTEBOOK(inner), sc_tests_tab_build(state, i),
+            gtk_label_new(sc_i18n_string_get(SC_I18N_VALUES_SUBTAB_TESTS)));
+      }
+      if (has_vp37) {
+        gtk_notebook_append_page(
+            GTK_NOTEBOOK(inner), sc_vp37_cal_tab_build(state, i),
+            gtk_label_new(sc_i18n_string_get(SC_I18N_VALUES_SUBTAB_VP37_CAL)));
+      }
       page = inner;
     }
     /* Index + 1, so a page without the tag reads as NULL. */
