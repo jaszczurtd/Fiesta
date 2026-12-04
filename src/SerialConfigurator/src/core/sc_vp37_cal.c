@@ -46,26 +46,6 @@ static bool parse_state(const char *text, ScVp37CalState *out) {
   return false;
 }
 
-static bool parse_i32(const char *text, int32_t *out) {
-  int64_t value = 0;
-  if (!sc_text_parse_i64(text, &value) || value < INT32_MIN ||
-      value > INT32_MAX) {
-    return false;
-  }
-  *out = (int32_t)value;
-  return true;
-}
-
-static bool parse_u32(const char *text, uint32_t *out) {
-  int64_t value = 0;
-  if (!sc_text_parse_i64(text, &value) || value < 0 ||
-      value > (int64_t)UINT32_MAX) {
-    return false;
-  }
-  *out = (uint32_t)value;
-  return true;
-}
-
 /* Keys that must or may come together, as bits of the seen mask. */
 enum {
   SEEN_STATE = 1u << 0,
@@ -116,7 +96,7 @@ static bool apply_pair(ScVp37CalStatus *out, const char *key, const char *value,
     return true;
   }
   if (strcmp(key, SC_VP37_CAL_KEY_ATTEMPTS) == 0) {
-    return parse_u32(value, &out->attempts);
+    return sc_text_parse_u32(value, &out->attempts);
   }
   if (strcmp(key, SC_VP37_CAL_KEY_STORED) == 0) {
     out->stored = strcmp(value, "1") == 0;
@@ -125,7 +105,7 @@ static bool apply_pair(ScVp37CalStatus *out, const char *key, const char *value,
   for (size_t i = 0u; i < sizeof(k_signed) / sizeof(k_signed[0]); ++i) {
     if (strcmp(key, k_signed[i].key) == 0) {
       *seen |= k_signed[i].seen;
-      return parse_i32(value, k_signed[i].slot);
+      return sc_text_parse_i32(value, k_signed[i].slot);
     }
   }
   return true; /* A key of a newer firmware. */

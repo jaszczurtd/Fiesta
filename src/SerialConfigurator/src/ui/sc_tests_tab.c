@@ -431,15 +431,10 @@ static gboolean on_poll(gpointer user_data) {
 /* ── Actions ───────────────────────────────────────────────────────── */
 
 static bool authenticate(TestsTab *t, char *port, size_t port_size) {
-  const ScModuleStatus *st =
-      sc_core_module_status(&t->state->core, t->module_index);
   char err[512];
   err[0] = '\0';
-  if (st == NULL || !st->detected || st->port_path[0] == '\0') {
-    sc_text_copy(err, sizeof(err), "module not detected");
-  } else if (sc_core_authenticate(&t->state->core.transport, st->port_path, err,
-                                  sizeof(err)) == SC_AUTH_OK) {
-    sc_text_copy(port, port_size, st->port_path);
+  if (sc_core_authenticate_module(&t->state->core, t->module_index, port,
+                                  port_size, err, sizeof(err))) {
     return true;
   }
   char text[640];

@@ -360,6 +360,7 @@ if(BUILD_TESTING)
     add_executable(serial-configurator-sc-tests-tests
         tests/test_sc_tests.c
         tests/sc_mock_ecu.c
+        tests/sc_test_transport.c
     )
     target_include_directories(serial-configurator-sc-tests-tests
         PRIVATE
@@ -373,6 +374,7 @@ if(BUILD_TESTING)
     add_executable(serial-configurator-sc-vp37-cal-tests
         tests/test_sc_vp37_cal.c
         tests/sc_mock_ecu.c
+        tests/sc_test_transport.c
     )
     target_include_directories(serial-configurator-sc-vp37-cal-tests
         PRIVATE

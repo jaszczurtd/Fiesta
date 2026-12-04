@@ -1,8 +1,10 @@
 #include "sc_test_transport.h"
 
 #include "sc_fiesta_module_tokens.h"
+#include "sc_protocol.h"
 
 #include <stdio.h>
+#include <string.h>
 
 bool sc_test_list_no_candidates(void *ctx, ScTransportCandidateList *list,
                                 char *err, size_t err_size) {
@@ -42,4 +44,17 @@ void sc_test_challenge_reply(
   }
   hex[HAL_SC_AUTH_CHALLENGE_BYTES * 2u] = '\0';
   snprintf(out, out_size, "SC_OK AUTH_CHALLENGE %s", hex);
+}
+
+ScCommandResult sc_test_ok_result(const char *topic, const char *details) {
+  ScCommandResult result;
+  memset(&result, 0, sizeof(result));
+  result.status = SC_COMMAND_STATUS_OK;
+  (void)snprintf(result.status_token, sizeof(result.status_token), "%s",
+                 SC_STATUS_OK);
+  (void)snprintf(result.topic, sizeof(result.topic), "%s", topic);
+  (void)snprintf(result.details, sizeof(result.details), "%s", details);
+  (void)snprintf(result.response, sizeof(result.response), "SC_OK %s %s", topic,
+                 details);
+  return result;
 }

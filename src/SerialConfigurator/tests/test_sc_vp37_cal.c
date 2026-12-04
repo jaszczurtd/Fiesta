@@ -8,6 +8,7 @@
 #include "sc_core.h"
 #include "sc_mock_ecu.h"
 #include "sc_protocol.h"
+#include "sc_test_transport.h"
 #include "sc_transport.h"
 #include "sc_vp37_cal.h"
 
@@ -33,22 +34,10 @@
     }                                                                          \
   } while (0)
 
-static ScCommandResult ok_result(const char *topic, const char *details) {
-  ScCommandResult result;
-  memset(&result, 0, sizeof(result));
-  result.status = SC_COMMAND_STATUS_OK;
-  (void)snprintf(result.status_token, sizeof(result.status_token), "%s",
-                 SC_STATUS_OK);
-  (void)snprintf(result.topic, sizeof(result.topic), "%s", topic);
-  (void)snprintf(result.details, sizeof(result.details), "%s", details);
-  (void)snprintf(result.response, sizeof(result.response), "SC_OK %s %s", topic,
-                 details);
-  return result;
-}
-
 static bool parse(const char *details, ScVp37CalStatus *status, char *error,
                   size_t error_size) {
-  const ScCommandResult result = ok_result(SC_REPLY_TAG_VP37_CAL, details);
+  const ScCommandResult result =
+      sc_test_ok_result(SC_REPLY_TAG_VP37_CAL, details);
   return sc_vp37_cal_parse_status(&result, status, error, error_size);
 }
 
@@ -133,7 +122,7 @@ static int test_status_takes_new_keys_and_rejects_bad_ones(void) {
   }
 
   const ScCommandResult other =
-      ok_result(SC_REPLY_TAG_TEST_STATUS, "state=idle runs=0");
+      sc_test_ok_result(SC_REPLY_TAG_TEST_STATUS, "state=idle runs=0");
   TEST_ASSERT(!sc_vp37_cal_parse_status(&other, &status, error, sizeof(error)),
               "another reply");
   TEST_ASSERT(!sc_vp37_cal_parse_status(NULL, &status, error, sizeof(error)),

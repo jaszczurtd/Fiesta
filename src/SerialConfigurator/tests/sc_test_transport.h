@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "sc_auth.h"
+#include "sc_core.h"
 #include "sc_transport.h"
 
 /** UID reported in the HELLO replies built by sc_test_hello_reply(). */
@@ -33,5 +34,8 @@ void sc_test_hello_reply(char *out, size_t out_size, uint32_t session,
 void sc_test_challenge_reply(
     char *out, size_t out_size,
     const uint8_t challenge[HAL_SC_AUTH_CHALLENGE_BYTES]);
+
+/** Parsed `SC_OK <topic> <details>` reply, the input of the core parsers. */
+ScCommandResult sc_test_ok_result(const char *topic, const char *details);
 
 #endif /* SC_TEST_TRANSPORT_H */

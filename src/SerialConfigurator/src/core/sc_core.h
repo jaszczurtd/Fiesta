@@ -252,6 +252,26 @@ ScAuthStatus sc_core_authenticate(const ScTransport *transport,
                                   size_t error_size);
 
 /**
+ * @brief Authenticate the detected module at @p index on its port, the step
+ *        before every auth-gated action of a GUI tab.
+ *
+ * @param core        Core holding the last detection result (must not be
+ *                    NULL).
+ * @param index       Module table index.
+ * @param port        Receives the authenticated port path; unchanged on
+ *                    failure.
+ * @param port_size   Size of @p port.
+ * @param error       Optional error buffer: "module not detected" when the
+ *                    module has no port, otherwise the reason from
+ *                    @ref sc_core_authenticate.
+ * @param error_size  Size of @p error.
+ * @return true when the module is detected and its session authenticated.
+ */
+bool sc_core_authenticate_module(const ScCore *core, size_t index, char *port,
+                                 size_t port_size, char *error,
+                                 size_t error_size);
+
+/**
  * @brief Send `SC_REBOOT_BOOTLOADER` and verify the firmware ACK.
  *
  * Requires the firmware-side session to already be authenticated (see

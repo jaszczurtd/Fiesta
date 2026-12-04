@@ -49,6 +49,24 @@ bool sc_text_equals_ignore_case(const char *a, const char *b);
 /** @brief Strict base-10 parse: the whole text must be one number. */
 bool sc_text_parse_i64(const char *text, int64_t *value);
 
+/**
+ * @brief Strict base-10 parse of a signed 32-bit number.
+ * @param text Whole text of one number, as for sc_text_parse_i64().
+ * @param value Receives the number; unchanged on failure.
+ * @return false for NULL arguments, text that is not one number, or a value
+ *         outside INT32_MIN..INT32_MAX.
+ */
+bool sc_text_parse_i32(const char *text, int32_t *value);
+
+/**
+ * @brief Strict base-10 parse of an unsigned 32-bit number.
+ * @param text Whole text of one number, as for sc_text_parse_i64().
+ * @param value Receives the number; unchanged on failure.
+ * @return false for NULL arguments, text that is not one number, a negative
+ *         number or a value above UINT32_MAX.
+ */
+bool sc_text_parse_u32(const char *text, uint32_t *value);
+
 /** @brief Write @p message into an optional error buffer. */
 void sc_text_set_error(char *error, size_t error_size, const char *message);
 

@@ -226,12 +226,11 @@ static void footer_set_error(ModuleSubtab *m, ScI18nKey key, const char *err) {
  * Returns its status, or NULL after the footer shows why it failed. */
 static const ScModuleStatus *authenticate_for_subtab(ModuleSubtab *m) {
   char err[512] = {0};
-  const ScModuleStatus *st = module_status_for(m->state, m->module_index);
-  if (st == NULL || !st->detected || st->port_path[0] == '\0') {
-    snprintf(err, sizeof(err), "module not detected");
-  } else if (sc_core_authenticate(&m->state->core.transport, st->port_path, err,
-                                  sizeof(err)) == SC_AUTH_OK) {
-    return st;
+  char port[SC_PORT_PATH_MAX];
+  const ScCore *core = (m->state != NULL) ? &m->state->core : NULL;
+  if (sc_core_authenticate_module(core, m->module_index, port, sizeof(port),
+                                  err, sizeof(err))) {
+    return module_status_for(m->state, m->module_index);
   }
   footer_set_error(m, SC_I18N_VALUES_AUTH_FAILED_FMT, err);
   return NULL;

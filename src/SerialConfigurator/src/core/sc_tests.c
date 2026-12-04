@@ -35,26 +35,6 @@ static bool split_pair(char *token, const char **out_key,
   return true;
 }
 
-static bool parse_i32(const char *text, int32_t *out) {
-  int64_t value = 0;
-  if (!sc_text_parse_i64(text, &value) || value < INT32_MIN ||
-      value > INT32_MAX) {
-    return false;
-  }
-  *out = (int32_t)value;
-  return true;
-}
-
-static bool parse_u32(const char *text, uint32_t *out) {
-  int64_t value = 0;
-  if (!sc_text_parse_i64(text, &value) || value < 0 ||
-      value > (int64_t)UINT32_MAX) {
-    return false;
-  }
-  *out = (uint32_t)value;
-  return true;
-}
-
 /** @brief Whether @p result is "SC_OK <topic> ..."; writes the reason when
  *         it is not. */
 static bool expect_ok(const ScCommandResult *result, const char *topic,
@@ -127,7 +107,7 @@ bool sc_tests_parse_list(const ScCommandResult *result, ScTestCatalog *out,
     const char *key = NULL;
     const char *value = NULL;
     const bool pair = split_pair(token, &key, &value);
-    if (pair && strcmp(key, "count") == 0 && parse_u32(value, &count)) {
+    if (pair && strcmp(key, "count") == 0 && sc_text_parse_u32(value, &count)) {
       seen_count = true;
     } else if (pair && strcmp(key, "names") == 0) {
       char names[SC_TESTS_MAX][SC_TEST_ID_MAX];
@@ -182,7 +162,7 @@ bool sc_tests_parse_info(const ScCommandResult *result, ScTestEntry *entry,
     if (strcmp(key, "name") == 0 && value[0] != '\0') {
       sc_text_copy(entry->name, sizeof(entry->name), value);
       seen_name = true;
-    } else if (strcmp(key, "seq") == 0 && parse_u32(value, &flag) &&
+    } else if (strcmp(key, "seq") == 0 && sc_text_parse_u32(value, &flag) &&
                flag <= 1u) {
       entry->in_sequence = (flag == 1u);
       seen_seq = true;
@@ -252,16 +232,16 @@ bool sc_tests_parse_param(const ScCommandResult *result, ScTestParam *param,
       sc_text_copy(param->test, sizeof(param->test), value);
       break;
     case 2u:
-      ok = parse_i32(value, &param->value);
+      ok = sc_text_parse_i32(value, &param->value);
       break;
     case 3u:
-      ok = parse_i32(value, &param->min);
+      ok = sc_text_parse_i32(value, &param->min);
       break;
     case 4u:
-      ok = parse_i32(value, &param->max);
+      ok = sc_text_parse_i32(value, &param->max);
       break;
     case 5u:
-      ok = parse_i32(value, &param->default_value);
+      ok = sc_text_parse_i32(value, &param->default_value);
       break;
     case 6u:
       sc_text_copy(param->unit, sizeof(param->unit), value);
@@ -305,8 +285,8 @@ static bool parse_seq(const char *value, unsigned *out_index,
   sc_text_copy_span(index_text, sizeof(index_text), value, slash);
   uint32_t index = 0u;
   uint32_t count = 0u;
-  if (!parse_u32(index_text, &index) || !parse_u32(slash + 1, &count) ||
-      index > count) {
+  if (!sc_text_parse_u32(index_text, &index) ||
+      !sc_text_parse_u32(slash + 1, &count) || index > count) {
     return false;
   }
   *out_index = (unsigned)index;
@@ -343,20 +323,20 @@ bool sc_tests_parse_status(const ScCommandResult *result, ScTestStatus *out,
       out->running = strcmp(value, SC_TEST_STATE_RUNNING) == 0;
       seen_state = ok;
     } else if (strcmp(key, SC_TEST_KEY_RUNS) == 0) {
-      ok = parse_u32(value, &out->runs);
+      ok = sc_text_parse_u32(value, &out->runs);
     } else if (strcmp(key, SC_TEST_KEY_TEST) == 0) {
       sc_text_copy(out->test, sizeof(out->test), value);
     } else if (strcmp(key, SC_TEST_KEY_SOURCE) == 0) {
       sc_text_copy(out->source, sizeof(out->source), value);
     } else if (strcmp(key, SC_TEST_KEY_ELAPSED_MS) == 0) {
-      ok = parse_u32(value, &out->elapsed_ms);
+      ok = sc_text_parse_u32(value, &out->elapsed_ms);
     } else if (strcmp(key, SC_TEST_KEY_SEQ) == 0) {
       ok = parse_seq(value, &out->seq_index, &out->seq_count);
     } else if (strcmp(key, SC_TEST_KEY_DEMAND_X10) == 0) {
-      ok = parse_i32(value, &out->demand_x10);
+      ok = sc_text_parse_i32(value, &out->demand_x10);
       seen_demand = ok;
     } else if (strcmp(key, SC_TEST_KEY_POSITION_X10) == 0) {
-      ok = parse_i32(value, &out->position_x10);
+      ok = sc_text_parse_i32(value, &out->position_x10);
       seen_position = ok;
     } else if (strcmp(key, SC_TEST_KEY_LAST) == 0) {
       sc_text_copy(out->last, sizeof(out->last), value);
@@ -366,7 +346,7 @@ bool sc_tests_parse_status(const ScCommandResult *result, ScTestStatus *out,
     } else if (out->field_count < COUNTOF(out->fields)) {
       ScTestField *field = &out->fields[out->field_count];
       sc_text_copy(field->key, sizeof(field->key), key);
-      field->is_text = !parse_i32(value, &field->value);
+      field->is_text = !sc_text_parse_i32(value, &field->value);
       if (field->is_text) {
         sc_text_copy(field->text, sizeof(field->text), value);
       }

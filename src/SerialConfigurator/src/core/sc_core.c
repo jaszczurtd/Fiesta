@@ -1586,6 +1586,23 @@ const char *sc_reboot_status_name(ScRebootStatus status) {
   return "UNKNOWN";
 }
 
+bool sc_core_authenticate_module(const ScCore *core, size_t index, char *port,
+                                 size_t port_size, char *error,
+                                 size_t error_size) {
+  const ScModuleStatus *status =
+      (core != NULL) ? sc_core_module_status(core, index) : NULL;
+  if (status == NULL || !status->detected || status->port_path[0] == '\0') {
+    sc_text_set_error(error, error_size, "module not detected");
+    return false;
+  }
+  if (sc_core_authenticate(&core->transport, status->port_path, error,
+                           error_size) != SC_AUTH_OK) {
+    return false;
+  }
+  sc_text_copy(port, port_size, status->port_path);
+  return true;
+}
+
 ScAuthStatus sc_core_authenticate(const ScTransport *transport,
                                   const char *device_path, char *error,
                                   size_t error_size) {

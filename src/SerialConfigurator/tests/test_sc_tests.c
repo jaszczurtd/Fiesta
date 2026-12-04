@@ -7,6 +7,7 @@
 #include "sc_core.h"
 #include "sc_mock_ecu.h"
 #include "sc_protocol.h"
+#include "sc_test_transport.h"
 #include "sc_tests.h"
 #include "sc_transport.h"
 
@@ -32,23 +33,10 @@
     }                                                                          \
   } while (0)
 
-static ScCommandResult ok_result(const char *topic, const char *details) {
-  ScCommandResult result;
-  memset(&result, 0, sizeof(result));
-  result.status = SC_COMMAND_STATUS_OK;
-  (void)snprintf(result.status_token, sizeof(result.status_token), "%s",
-                 SC_STATUS_OK);
-  (void)snprintf(result.topic, sizeof(result.topic), "%s", topic);
-  (void)snprintf(result.details, sizeof(result.details), "%s", details);
-  (void)snprintf(result.response, sizeof(result.response), "SC_OK %s %s", topic,
-                 details);
-  return result;
-}
-
 /* ── Parsers ────────────────────────────────────────────────────────────── */
 
 static int test_status_decodes_every_key_and_keeps_progress_generic(void) {
-  const ScCommandResult result = ok_result(
+  const ScCommandResult result = sc_test_ok_result(
       SC_REPLY_TAG_TEST_STATUS,
       "state=running runs=12 test=pot src=sc elapsed_ms=1234 seq=2/5 "
       "demand_x10=905 position_x10=-3 phase=hold rate=250 pass=1 passes=3 "
@@ -83,7 +71,7 @@ static int test_status_decodes_every_key_and_keeps_progress_generic(void) {
 
 static int test_status_idle_without_drive_and_history(void) {
   const ScCommandResult result =
-      ok_result(SC_REPLY_TAG_TEST_STATUS, "state=idle runs=0");
+      sc_test_ok_result(SC_REPLY_TAG_TEST_STATUS, "state=idle runs=0");
   ScTestStatus status;
   char error[256] = {0};
   TEST_ASSERT(sc_tests_parse_status(&result, &status, error, sizeof(error)),
@@ -105,14 +93,15 @@ static int test_status_rejects_malformed_replies(void) {
   };
   for (size_t i = 0u; i < sizeof(k_bad) / sizeof(k_bad[0]); ++i) {
     const ScCommandResult result =
-        ok_result(SC_REPLY_TAG_TEST_STATUS, k_bad[i]);
+        sc_test_ok_result(SC_REPLY_TAG_TEST_STATUS, k_bad[i]);
     ScTestStatus status;
     char error[256] = {0};
     TEST_ASSERT(!sc_tests_parse_status(&result, &status, error, sizeof(error)),
                 k_bad[i]);
     TEST_ASSERT(error[0] != '\0', "error text");
   }
-  const ScCommandResult other = ok_result(SC_REPLY_TAG_TEST_LIST, "count=0");
+  const ScCommandResult other =
+      sc_test_ok_result(SC_REPLY_TAG_TEST_LIST, "count=0");
   ScTestStatus status;
   TEST_ASSERT(!sc_tests_parse_status(&other, &status, NULL, 0u), "wrong topic");
   return 0;
@@ -122,13 +111,13 @@ static int test_list_info_and_param_parsers_check_their_shape(void) {
   ScTestCatalog catalog;
   char error[256] = {0};
   ScCommandResult result =
-      ok_result(SC_REPLY_TAG_TEST_LIST, "count=3 names=top,cyclic,pot");
+      sc_test_ok_result(SC_REPLY_TAG_TEST_LIST, "count=3 names=top,cyclic,pot");
   TEST_ASSERT(sc_tests_parse_list(&result, &catalog, error, sizeof(error)),
               error);
   TEST_ASSERT(catalog.supported && catalog.count == 3u, "list count");
   TEST_ASSERT_STR(catalog.tests[2].name, "pot", "third name");
 
-  result = ok_result(SC_REPLY_TAG_TEST_LIST, "count=0 names=");
+  result = sc_test_ok_result(SC_REPLY_TAG_TEST_LIST, "count=0 names=");
   TEST_ASSERT(sc_tests_parse_list(&result, &catalog, error, sizeof(error)),
               "empty production catalog");
   TEST_ASSERT(catalog.supported && catalog.count == 0u, "empty catalog");
@@ -140,43 +129,45 @@ static int test_list_info_and_param_parsers_check_their_shape(void) {
       "names=top",
   };
   for (size_t i = 0u; i < sizeof(k_bad_lists) / sizeof(k_bad_lists[0]); ++i) {
-    result = ok_result(SC_REPLY_TAG_TEST_LIST, k_bad_lists[i]);
+    result = sc_test_ok_result(SC_REPLY_TAG_TEST_LIST, k_bad_lists[i]);
     TEST_ASSERT(!sc_tests_parse_list(&result, &catalog, NULL, 0u),
                 k_bad_lists[i]);
   }
 
   ScTestEntry entry;
   memset(&entry, 0, sizeof(entry));
-  result = ok_result(SC_REPLY_TAG_TEST_INFO,
-                     "name=pot seq=0 params=pot_rate,pot_hold");
+  result = sc_test_ok_result(SC_REPLY_TAG_TEST_INFO,
+                             "name=pot seq=0 params=pot_rate,pot_hold");
   TEST_ASSERT(sc_tests_parse_info(&result, &entry, error, sizeof(error)),
               error);
   TEST_ASSERT(!entry.in_sequence && entry.param_count == 2u, "info shape");
   TEST_ASSERT_STR(entry.params[1].id, "pot_hold", "second param");
-  result = ok_result(SC_REPLY_TAG_TEST_INFO, "name=pot seq=2 params=");
+  result = sc_test_ok_result(SC_REPLY_TAG_TEST_INFO, "name=pot seq=2 params=");
   TEST_ASSERT(!sc_tests_parse_info(&result, &entry, NULL, 0u), "bad seq flag");
 
   ScTestParam param;
-  result = ok_result(SC_REPLY_TAG_TEST_PARAM,
-                     "id=pot_rate test=pot value=-5 min=-10 max=2000 "
-                     "default=250 unit=pct_per_s");
+  result = sc_test_ok_result(SC_REPLY_TAG_TEST_PARAM,
+                             "id=pot_rate test=pot value=-5 min=-10 max=2000 "
+                             "default=250 unit=pct_per_s");
   TEST_ASSERT(sc_tests_parse_param(&result, &param, error, sizeof(error)),
               error);
   TEST_ASSERT(param.value == -5 && param.min == -10 && param.max == 2000 &&
                   param.default_value == 250,
               "param numbers");
   TEST_ASSERT_STR(param.unit, SC_TEST_UNIT_PCT_PER_S, "param unit");
-  result = ok_result(SC_REPLY_TAG_TEST_PARAM,
-                     "id=pot_rate test=pot value=5 min=10 max=20 unit=s");
+  result =
+      sc_test_ok_result(SC_REPLY_TAG_TEST_PARAM,
+                        "id=pot_rate test=pot value=5 min=10 max=20 unit=s");
   TEST_ASSERT(!sc_tests_parse_param(&result, &param, error, sizeof(error)),
               "missing default");
-  result = ok_result(SC_REPLY_TAG_TEST_PARAM,
-                     "id=a test=pot value=5 min=30 max=20 default=1 unit=s");
+  result =
+      sc_test_ok_result(SC_REPLY_TAG_TEST_PARAM,
+                        "id=a test=pot value=5 min=30 max=20 default=1 unit=s");
   TEST_ASSERT(!sc_tests_parse_param(&result, &param, NULL, 0u),
               "min above max");
-  result = ok_result(SC_REPLY_TAG_TEST_PARAM,
-                     "id=a test=pot value=99999999999 min=0 max=20 "
-                     "default=1 unit=s");
+  result = sc_test_ok_result(SC_REPLY_TAG_TEST_PARAM,
+                             "id=a test=pot value=99999999999 min=0 max=20 "
+                             "default=1 unit=s");
   TEST_ASSERT(!sc_tests_parse_param(&result, &param, NULL, 0u),
               "value past int32");
   return 0;
@@ -364,6 +355,35 @@ static int test_actions_map_every_firmware_answer(void) {
   return 0;
 }
 
+/* The GUI tabs authenticate through this before every action. */
+static int test_authenticate_module_needs_a_detected_port(void) {
+  sc_mock_ecu_reset();
+  ScCore core;
+  TEST_ASSERT(sc_mock_ecu_detected_core(&core), "detect");
+  char port[SC_PORT_PATH_MAX] = "unchanged";
+  char error[256] = {0};
+  const size_t ecu = sc_mock_ecu_module_index();
+  size_t other = 0u;
+  while (other == ecu) {
+    ++other;
+  }
+  TEST_ASSERT(!sc_core_authenticate_module(&core, other, port, sizeof(port),
+                                           error, sizeof(error)),
+              "undetected module");
+  TEST_ASSERT_STR(error, "module not detected", "undetected reason");
+  TEST_ASSERT_STR(port, "unchanged", "port kept on failure");
+  TEST_ASSERT(!sc_core_authenticate_module(NULL, ecu, port, sizeof(port), error,
+                                           sizeof(error)),
+              "NULL core");
+  TEST_ASSERT(!s_ecu.authenticated, "nothing sent before a detected port");
+  TEST_ASSERT(sc_core_authenticate_module(&core, ecu, port, sizeof(port), error,
+                                          sizeof(error)),
+              error);
+  TEST_ASSERT_STR(port, MOCK_PATH, "authenticated port");
+  TEST_ASSERT(s_ecu.authenticated, "ECU session authenticated");
+  return 0;
+}
+
 static int test_busy_is_retried_before_it_is_reported(void) {
   sc_mock_ecu_reset();
   s_ecu.authenticated = true;
@@ -404,6 +424,7 @@ int main(void) {
   failures += test_catalog_without_tests_is_empty_or_unsupported();
   failures += test_status_is_read_through_the_core();
   failures += test_actions_map_every_firmware_answer();
+  failures += test_authenticate_module_needs_a_detected_port();
   failures += test_busy_is_retried_before_it_is_reported();
   failures += test_status_names_are_stable();
   if (failures != 0) {

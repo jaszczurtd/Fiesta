@@ -1,6 +1,8 @@
 #include "sc_core.h"
+#include "sc_text.h"
 #include "sc_transport.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -156,6 +158,35 @@ static int test_detect_modules_preserves_status_layout(void) {
   return 0;
 }
 
+/* The reply parsers share these: bounds, sign, junk and an untouched output. */
+static int test_text_parse_32bit_bounds(void) {
+  int32_t i = 7;
+  TEST_ASSERT(sc_text_parse_i32("2147483647", &i) && i == INT32_MAX,
+              "i32 accepts INT32_MAX");
+  TEST_ASSERT(sc_text_parse_i32("-2147483648", &i) && i == INT32_MIN,
+              "i32 accepts INT32_MIN");
+  i = 7;
+  TEST_ASSERT(!sc_text_parse_i32("2147483648", &i) && i == 7,
+              "i32 rejects INT32_MAX + 1 and keeps the output");
+  TEST_ASSERT(!sc_text_parse_i32("-2147483649", &i) && i == 7,
+              "i32 rejects INT32_MIN - 1");
+  TEST_ASSERT(!sc_text_parse_i32("", &i) && !sc_text_parse_i32("12a", &i) &&
+                  !sc_text_parse_i32(NULL, &i) && !sc_text_parse_i32("1", NULL),
+              "i32 rejects empty text, junk and NULL");
+  uint32_t u = 7u;
+  TEST_ASSERT(sc_text_parse_u32("4294967295", &u) && u == UINT32_MAX,
+              "u32 accepts UINT32_MAX");
+  TEST_ASSERT(sc_text_parse_u32("0", &u) && u == 0u, "u32 accepts zero");
+  u = 7u;
+  TEST_ASSERT(!sc_text_parse_u32("4294967296", &u) && u == 7u,
+              "u32 rejects UINT32_MAX + 1 and keeps the output");
+  TEST_ASSERT(!sc_text_parse_u32("-1", &u) && u == 7u, "u32 rejects -1");
+  TEST_ASSERT(!sc_text_parse_u32("1 ", &u) && !sc_text_parse_u32(NULL, &u) &&
+                  !sc_text_parse_u32("1", NULL),
+              "u32 rejects trailing text and NULL");
+  return 0;
+}
+
 int main(void) {
   if (test_null_safety() != 0) {
     return 1;
@@ -170,6 +201,10 @@ int main(void) {
   }
 
   if (test_module_table() != 0 || test_out_of_scope_candidates() != 0) {
+    return 1;
+  }
+
+  if (test_text_parse_32bit_bounds() != 0) {
     return 1;
   }
 

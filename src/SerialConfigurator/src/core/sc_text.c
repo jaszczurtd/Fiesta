@@ -119,6 +119,26 @@ bool sc_text_parse_i64(const char *text, int64_t *value) {
   return true;
 }
 
+bool sc_text_parse_i32(const char *text, int32_t *value) {
+  int64_t parsed = 0;
+  if (value == NULL || !sc_text_parse_i64(text, &parsed) ||
+      parsed < INT32_MIN || parsed > INT32_MAX) {
+    return false;
+  }
+  *value = (int32_t)parsed;
+  return true;
+}
+
+bool sc_text_parse_u32(const char *text, uint32_t *value) {
+  int64_t parsed = 0;
+  if (value == NULL || !sc_text_parse_i64(text, &parsed) || parsed < 0 ||
+      parsed > (int64_t)UINT32_MAX) {
+    return false;
+  }
+  *value = (uint32_t)parsed;
+  return true;
+}
+
 void sc_text_set_error(char *error, size_t error_size, const char *message) {
   sc_text_copy(error, error_size, message);
 }
