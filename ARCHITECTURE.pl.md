@@ -20,8 +20,8 @@ sterowania znajdują się w dokumentacji modułów.
    ┌───────────┐ ◄──────────► Clocks          wskaźniki, TFT, olej, prędkość, EGT, GPS
    │    ECU    │ ◄──────────  Fiesta_clock    czas RTC w UTC, temperatury powietrza
    │  RP2350,  │
-   │ 2 rdzenie │ ◄── I²C ───  Adjustometer    położenie VP37 (0x57)
-   │           │ ─── I²C ───► PCF8574         przekaźniki (0x38)
+   │ 2 rdzenie │ ◄── I²C0 ──  Adjustometer    położenie VP37 (0x57)
+   │           │ ─── I²C1 ──► PCF8574         przekaźniki (0x20)
    │           │ ─── CAN1 ──► gniazdo OBD-II
    └─────┬─────┘ ◄─ ADC, GPIO, PWM ─► czujniki i elementy wykonawcze
          │
@@ -197,14 +197,21 @@ przychodzić. Tak samo odpowiada DID temperatury paliwa `DD02`, gdy Adjustometer
 zgłasza awarię czujnika albo przestaje odpowiadać. Jeśli każda dobra ramka
 Adjustometera zgłasza awarię przez `ECU_FUEL_TEMP_FAULT_CONFIRM_MS`
 (`src/ECU/config.h`), ECU zgłasza U190A; pierwsza ramka bez awarii zdejmuje
-aktywny kod.
+aktywny kod. VP37 w każdym kroku sterowania porównuje pomiar zasilania w ECU
+z pomiarem Adjustometera. Błąd trwający `ECU_SUPPLY_FAULT_CONFIRM_MS` zgłasza
+P0560, gdy zawodzi odczyt ECU, U190B, gdy zawodzi odczyt Adjustometera,
+i P0563, gdy ECU widzi szynę powyżej 17 V, a Adjustometer pokazuje odczyt
+ponad swoim zakresem. Te kody tylko informują i nigdy nie zmieniają napędu.
 Bus-off lub odrzucone nadanie zgłasza U0073; `DTC_DETAIL_*` wskazuje ramkę,
 a rekord UDS zawiera tę informację jako trzeci bajt DTC.
 
 ### I²C
 
-ECU jest masterem dla Adjustometera (`0x57`) i ekspandera PCF8574 (`0x38`).
-Clocks i Fiesta_clock mają osobne magistrale dla swoich czujników.
+ECU steruje dwiema magistralami I²C. Adjustometer (`0x57`) ma dla siebie
+I²C0 (GP0/GP1, 400 kHz). Ekspander przekaźników PCF8574 (`0x20`) pracuje na
+I²C1 (GP2/GP3) ze znamionowymi 100 kHz, więc zapis przekaźników nie wstrzymuje
+odczytu położenia VP37. Clocks i Fiesta_clock mają osobne magistrale dla
+swoich czujników.
 
 ### USB
 

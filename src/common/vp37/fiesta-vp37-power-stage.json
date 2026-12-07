@@ -12,6 +12,12 @@
     "enable": { "direction": "output", "required": true, "domains": ["soc-gpio", "device-pin"] }
   },
   "properties": {
+    "activeLow": {
+      "type": "boolean",
+      "cType": "bool",
+      "description": "The MOSFET drivers invert, so an actuator conducts while its PWM pin is low. Every stage states it: the wrong polarity drives both actuators fully at rest.",
+      "required": true
+    },
     "shuntOhms": {
       "type": "number",
       "cType": "float",

@@ -127,18 +127,21 @@ class ModuleHardwareTests(unittest.TestCase):
         self.assertEqual(["src/common/bindings/fiesta-soft-serial-gps.json"], defining)
 
     def test_vp37_power_stages_share_the_type_values(self) -> None:
-        # ECU and bench wire their own pins; shunt and divider come from the
-        # shared type and are never overridden per firmware.
+        # ECU and bench wire their own pins and state their driver polarity;
+        # shunt and divider come from the shared type and are never
+        # overridden per firmware.
         for module in ("ECU", "VP37TestBench"):
             with self.subTest(module=module):
                 tree = load_json(REPO_ROOT / "src" / module / "device_tree.json")
                 self.assertIn(POWER_STAGE_BINDING, tree["bindings"])
                 self.assertEqual(POWER_STAGE, tree["nodes"]["vp37"]["compatible"])
-                self.assertNotIn("properties", tree["nodes"]["vp37"])
+                self.assertEqual(["activeLow"],
+                                 list(tree["nodes"]["vp37"].get("properties", {})))
                 for assembly in tree["assemblies"].values():
                     self.assertNotIn("properties", assembly["nodes"]["vp37"])
         binding = load_json(REPO_ROOT / "src" / "common" / "vp37" / "fiesta-vp37-power-stage.json")
-        defaults = {name: prop["default"] for name, prop in binding["properties"].items()}
+        defaults = {name: prop["default"] for name, prop in binding["properties"].items()
+                    if "default" in prop}
         self.assertEqual({"shuntOhms": 0.22, "supplyDividerHighOhms": 47000,
                           "supplyDividerLowOhms": 10000}, defaults)
 

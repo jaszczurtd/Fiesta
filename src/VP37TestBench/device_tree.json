@@ -3,7 +3,10 @@
   "schemaVersion": 1,
   "bindings": ["../common/vp37/fiesta-vp37-power-stage.json"],
   "nodes": {
-    "vp37": { "compatible": "fiesta,vp37-power-stage" },
+    "vp37": {
+      "compatible": "fiesta,vp37-power-stage",
+      "properties": { "activeLow": true }
+    },
     "vp37ScanAux": { "compatible": "jaszczurhal,adc-input" },
     "adjustometer": { "compatible": "jaszczurhal,i2c-device" },
     "tft": { "compatible": "jaszczurhal,spi-device" },

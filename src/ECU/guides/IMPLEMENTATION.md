@@ -56,8 +56,9 @@ telemetry or for the global values it feeds. The bench telemetry waits on core
 0 for the end of a step before it formats a report: code fetched from flash
 by core 0 during a step made the step about 300 µs longer on average. The
 bench trace buffer uses one atomic state to transfer ownership between capture
-and output. The I²C bus with the PCF8574 output latch and
-the DTC manager with its storage sit behind mutexes. Flash writes stay on
+and output. The PCF8574 output latch and the DTC manager with its storage
+sit behind mutexes. The Adjustometer has its own I²C bus, and its transfers
+take only that bus's HAL lock, never the expander mutex. Flash writes stay on
 core 0.
 
 Core 1 reads the Adjustometer registers `0x05..0x34` in one 48-byte I2C
@@ -114,7 +115,7 @@ firmware variants' ELF memory maps when changing these buffers or RAM code.
 | File | Responsibility |
 |---|---|
 | [`start.c`](../../../src/ECU/start.c) | start-up order, soft-timer table, watchdog, both core loops |
-| [`sensors.c`](../../../src/ECU/sensors.c) | analog inputs and filtered driver-demand cache, PCF8574 outputs, I²C register reads |
+| [`sensors.c`](../../../src/ECU/sensors.c) | analog inputs and filtered driver-demand cache, PCF8574 outputs, I²C register reads, PWM channels with the pin polarity of their drivers |
 | [`can.c`](../../../src/ECU/can.c) | main CAN frames, including the RPM publisher |
 | [`obd-2.c`](../../../src/ECU/obd-2.c) | OBD CAN input and ISO-TP responses |
 | [`obd_j1979.c`](../../../src/ECU/obd_j1979.c) | SAE J1979 services and Mode 01 PIDs |
@@ -124,7 +125,7 @@ firmware variants' ELF memory maps when changing these buffers or RAM code.
 | [`rpm.c`](../../../src/ECU/rpm.c) | engine speed from the Hall sensor interrupt |
 | [`src/common/vp37/`](../../../src/common/vp37/) | the VP37 module, shared by the ECU and VP37TestBench; its translation units are the list in [`vp37_sources.txt`](../../../src/common/vp37/vp37_sources.txt), which the host-test build reads through CMake and `sync_vscode_projects.py` writes into the firmware manifests of the modules the registry marks with `sharedSources` |
 | [`vp37.c`](../../../src/common/vp37/vp37.c) | VP37 pump: start-up, the position-demand entry points, and the control cycle that calls the units below |
-| [`vp37_adapter.c`](../../../src/ECU/vp37_adapter.c) | the ECU's board services for VP37 (PWM channels, PCF8574 enable, engine-speed guard, Adjustometer bus transfer), its start-up, `F_FUEL_TEMP`/`F_VOLTS` from the published status, the fuel temperature validity for CAN and OBD, and U190A after a lasting fuel sensor fault |
+| [`vp37_adapter.c`](../../../src/ECU/vp37_adapter.c) | the ECU's board services for VP37 (PWM channels, PCF8574 enable, engine-speed guard, Adjustometer bus transfer), its start-up, `F_FUEL_TEMP`/`F_VOLTS` from the published status, the fuel temperature validity for CAN and OBD, U190A after a lasting fuel sensor fault, and P0560/P0563/U190B after a lasting supply fault |
 | [`vp37_adjustometer.c`](../../../src/common/vp37/vp37_adjustometer.c) | Adjustometer frames, the diagnostic extension, and the start-up baseline wait |
 | [`vp37_snapshot.c`](../../../src/common/vp37/vp37_snapshot.c) | state published at the end of each control step and the lock-free copies of it |
 | [`vp37_feedback.c`](../../../src/common/vp37/vp37_feedback.c) | signed Adjustometer position, the calibration sweep, and the limits that follow the fuel temperature |

@@ -55,6 +55,8 @@
  * them (the firmware acquires them once at boot). With ~10 test cases
  * per executable that exceeds the default 8-slot mock pool, so bump
  * the cap high enough for the largest binary to drain it without
- * tripping the HAL_ASSERT.
+ * tripping the HAL_ASSERT. It replaces the firmware pool size from
+ * ecu_hal_config.h.
  */
+#undef HAL_PWM_FREQ_MAX_CHANNELS
 #define HAL_PWM_FREQ_MAX_CHANNELS 128

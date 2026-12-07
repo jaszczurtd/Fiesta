@@ -114,7 +114,7 @@ static const VP37CurrentCommand *
 VP37_findCurrentCommand(const VP37CurrentControl *control,
                         const VP37CurrentPulseResult *sample, uint32_t now) {
   const VP37CurrentCommand *matched = NULL;
-  // The inverted drive conducts late in the PWM period. Its preceding
+  // The drive conducts late in the PWM period. Its preceding
   // current falling edge is the wrap that latched this period's compare.
   const uint32_t latchAge = now - sample->latchUs;
   uint32_t bestAge = UINT32_MAX;

@@ -6,6 +6,8 @@
 #include "vp37_current.h"
 
 #include "unity.h"
+#include <chrono>
+#include <future>
 #include <hal/analog/hal_adc_scan.h>
 #include <math.h>
 
@@ -283,50 +285,176 @@ void test_internal_engine_load_helper_clamps_overflow_to_hundred(void) {
                                  5.0f, (float)(RPM_MAX_EVER * 2)));
 }
 
-// ── PCF8574 I2C write path (exercises the shared i2c-write helper) ──────────
+// ── PCF8574 expander and Adjustometer buses ────────────────────────────────
 
-void test_pcf8574_write_targets_expected_address(void) {
-  hal_mock_i2c_set_busy(false);
-  pcf8574_write(0, true);
-  TEST_ASSERT_EQUAL_UINT8(JH_HW_NODE_EXPANDER_ADDRESS,
-                          hal_mock_i2c_get_last_addr());
+static bool pcf8574DtcActive(void) {
+  uint16_t codes[16];
+  const uint8_t count =
+      dtcManagerGetCodes(DTC_KIND_ACTIVE, codes, (uint8_t)COUNTOF(codes));
+  for (uint8_t i = 0U; i < count; i++) {
+    if (codes[i] == DTC_PCF8574_COMM_FAIL) {
+      return true;
+    }
+  }
+  return false;
 }
 
-void test_pcf8574_write_changes_address_free_after_release(void) {
-  // Each pcf8574_write must acquire and release the i2c bus mutex. The mock
-  // exposes a lock depth counter that should be zero outside the helper.
-  hal_mock_i2c_set_busy(false);
+void test_init_i2c_starts_each_bus_at_its_rate(void) {
+  hal_i2c_deinit_bus(JH_HW_BUS_I2C_INDEX);
+  hal_i2c_deinit_bus(JH_HW_BUS_I2C_EXPANDER_INDEX);
+  initI2C();
+  TEST_ASSERT_TRUE(hal_mock_i2c_is_initialized_bus(JH_HW_BUS_I2C_INDEX));
+  TEST_ASSERT_TRUE(
+      hal_mock_i2c_is_initialized_bus(JH_HW_BUS_I2C_EXPANDER_INDEX));
+  TEST_ASSERT_EQUAL_UINT32(400000U,
+                           hal_mock_i2c_get_clock_hz_bus(JH_HW_BUS_I2C_INDEX));
+  TEST_ASSERT_EQUAL_UINT32(
+      100000U, hal_mock_i2c_get_clock_hz_bus(JH_HW_BUS_I2C_EXPANDER_INDEX));
+}
+
+void test_pcf8574_write_uses_only_the_expander_bus(void) {
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, false);
+  hal_mock_i2c_reset_write_log_bus(JH_HW_BUS_I2C_INDEX);
+  hal_mock_i2c_reset_write_log_bus(JH_HW_NODE_EXPANDER_BUS_INDEX);
+  pcf8574_write(0, true);
+  TEST_ASSERT_EQUAL_HEX16(
+      0x20U, hal_mock_i2c_get_last_addr_bus(JH_HW_NODE_EXPANDER_BUS_INDEX));
+  TEST_ASSERT_EQUAL_INT(
+      1, hal_mock_i2c_get_write_frame_count_bus(JH_HW_NODE_EXPANDER_BUS_INDEX));
+  TEST_ASSERT_EQUAL_INT(
+      0, hal_mock_i2c_get_write_frame_count_bus(JH_HW_BUS_I2C_INDEX));
+}
+
+void test_pcf8574_write_releases_the_expander_bus(void) {
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, false);
   pcf8574_write(1, true);
-  TEST_ASSERT_EQUAL_INT(0, hal_mock_i2c_get_lock_depth());
+  TEST_ASSERT_EQUAL_INT(
+      0, hal_mock_i2c_get_lock_depth_bus(JH_HW_NODE_EXPANDER_BUS_INDEX));
   pcf8574_write(1, false);
-  TEST_ASSERT_EQUAL_INT(0, hal_mock_i2c_get_lock_depth());
+  TEST_ASSERT_EQUAL_INT(
+      0, hal_mock_i2c_get_lock_depth_bus(JH_HW_NODE_EXPANDER_BUS_INDEX));
 }
 
 void test_pcf8574_write_invalid_pin_is_noop(void) {
-  hal_mock_i2c_set_busy(false);
-  // Use an address-distinct target first, then verify invalid pin leaves the
-  // recorded last-address unchanged because pcf8574_write should not transmit.
-  hal_i2c_begin_transmission(0x11);
-  (void)hal_i2c_end_transmission();
-  TEST_ASSERT_EQUAL_UINT8(0x11, hal_mock_i2c_get_last_addr());
-
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, false);
+  hal_mock_i2c_reset_write_log_bus(JH_HW_NODE_EXPANDER_BUS_INDEX);
   pcf8574_write(8, true); // pin > 7 -> invalid, early return
-  TEST_ASSERT_EQUAL_UINT8(0x11, hal_mock_i2c_get_last_addr());
+  TEST_ASSERT_EQUAL_INT(
+      0, hal_mock_i2c_get_write_frame_count_bus(JH_HW_NODE_EXPANDER_BUS_INDEX));
+}
+
+void test_pcf8574_bus_fault_sets_and_clears_dtc(void) {
+  dtcManagerClearAll();
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, true);
+  pcf8574_write(2, true);
+  TEST_ASSERT_TRUE(pcf8574DtcActive());
+
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, false);
+  pcf8574_write(2, false);
+  TEST_ASSERT_FALSE(pcf8574DtcActive());
+}
+
+void test_pcf8574_ignores_a_fault_on_the_adjustometer_bus(void) {
+  dtcManagerClearAll();
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, false);
+  hal_mock_i2c_set_busy_bus(JH_HW_BUS_I2C_INDEX, true);
+  TEST_ASSERT_TRUE(pcf8574_init());
+  TEST_ASSERT_FALSE(pcf8574DtcActive());
+  hal_mock_i2c_set_busy_bus(JH_HW_BUS_I2C_INDEX, false);
+}
+
+void test_adjustometer_read_does_not_wait_for_the_expander(void) {
+  // An expander transfer stuck on the other core holds the expander mutex;
+  // the Adjustometer read must still complete.
+  const uint8_t frame[] = {0x12, 0x34};
+  hal_mock_i2c_set_busy_bus(JH_HW_BUS_I2C_INDEX, false);
+  hal_mock_i2c_inject_rx_bus(JH_HW_BUS_I2C_INDEX, frame, 2);
+  uint8_t data[2] = {0U, 0U};
+
+  hal_mutex_lock(sensors_expanderMutex);
+  std::future<hal_status_t> read = std::async(std::launch::async, [&data]() {
+    return i2cReadRegisters(JH_HW_NODE_ADJUSTOMETER_ADDRESS, 0x05U, data, 2U);
+  });
+  const bool finished =
+      read.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+  hal_mutex_unlock(sensors_expanderMutex);
+  const hal_status_t status = read.get();
+
+  TEST_ASSERT_TRUE(finished);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, status);
+  TEST_ASSERT_EQUAL_HEX8(0x12, data[0]);
+  TEST_ASSERT_EQUAL_HEX8(0x34, data[1]);
+}
+
+void test_pcf8574_write_of_another_bit_waits_for_the_expander_mutex(void) {
+  // A write of another pin on the other core holds the expander mutex from
+  // its bit change to its transfer; this write must wait for it and then push
+  // a latch that keeps both bits.
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, false);
+  TEST_ASSERT_TRUE(pcf8574_init());
+  pcf8574_write(1, true);
+  hal_mock_i2c_reset_write_log_bus(JH_HW_NODE_EXPANDER_BUS_INDEX);
+
+  hal_mutex_lock(sensors_expanderMutex);
+  std::future<void> write =
+      std::async(std::launch::async, []() { pcf8574_write(4, true); });
+  const bool waited = write.wait_for(std::chrono::milliseconds(200)) ==
+                      std::future_status::timeout;
+  const int framesWhileHeld =
+      hal_mock_i2c_get_write_frame_count_bus(JH_HW_NODE_EXPANDER_BUS_INDEX);
+  hal_mutex_unlock(sensors_expanderMutex);
+  write.get();
+
+  uint8_t latch = 0U;
+  TEST_ASSERT_TRUE(waited);
+  TEST_ASSERT_EQUAL_INT(0, framesWhileHeld);
+  TEST_ASSERT_EQUAL_INT(
+      1, hal_mock_i2c_get_write_frame_count_bus(JH_HW_NODE_EXPANDER_BUS_INDEX));
+  TEST_ASSERT_EQUAL_INT(1, hal_mock_i2c_get_write_frame_bus(
+                               JH_HW_NODE_EXPANDER_BUS_INDEX, 0, &latch, 1));
+  TEST_ASSERT_EQUAL_HEX8(0x12U, latch);
+}
+
+// ── PWM outputs and driver polarity ─────────────────────────────────────────
+
+static bool pwmPinInverted(unsigned char pin) {
+  bool inverted = false;
+  TEST_ASSERT_EQUAL_INT(
+      HAL_OK, hal_pwm_freq_get_inverted(sensors_pwmChannel(pin), &inverted));
+  return inverted;
+}
+
+void test_pwm_init_inverts_the_pins_of_the_tc4427_drivers(void) {
+  // PCB 3 drives all three MOSFETs through non-inverting TC4427s.
+  pwm_init();
+  TEST_ASSERT_TRUE(pwmPinInverted(JH_HW_NODE_VP37_PIN_QUANTITY_PWM));
+  TEST_ASSERT_TRUE(pwmPinInverted(JH_HW_NODE_VP37_PIN_TIMING_PWM));
+  TEST_ASSERT_TRUE(pwmPinInverted(JH_HW_NODE_TURBO_PIN_OUT));
+}
+
+void test_pwm_write_keeps_the_command_at_the_end_of_the_period(void) {
+  // The VP37 current scan needs conduction to end at the wrap: the inverted
+  // pin is high for the last 300 counts of each period.
+  pwm_init();
+  TEST_ASSERT_TRUE(pwmWrite(JH_HW_NODE_VP37_PIN_QUANTITY_PWM, 300));
+  TEST_ASSERT_EQUAL_INT(PWM_RESOLUTION - 300,
+                        hal_mock_pwm_freq_get_value(sensors_pwmChannel(
+                            JH_HW_NODE_VP37_PIN_QUANTITY_PWM)));
 }
 
 void test_pcf8574_read_returns_set_bit(void) {
   // PCF8574 reports the full port byte; bit 3 set -> pcf8574_read(3) == true.
-  hal_mock_i2c_set_busy(false);
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, false);
   const uint8_t rx[] = {(uint8_t)(1u << 3)};
-  hal_mock_i2c_inject_rx(rx, 1);
+  hal_mock_i2c_inject_rx_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, rx, 1);
 
   TEST_ASSERT_TRUE(pcf8574_read(3));
 }
 
 void test_pcf8574_read_returns_cleared_bit(void) {
-  hal_mock_i2c_set_busy(false);
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, false);
   const uint8_t rx[] = {0x00};
-  hal_mock_i2c_inject_rx(rx, 1);
+  hal_mock_i2c_inject_rx_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, rx, 1);
 
   TEST_ASSERT_FALSE(pcf8574_read(5));
 }
@@ -496,7 +624,7 @@ void test_scan_without_the_sensor_inputs_is_reported_uncovered(void) {
 int main(void) {
   hal_i2c_init(4, 5, 400000);
   initSensors();
-  initI2C();        // required: initializes i2cBusMutex used by pcf8574_*
+  initI2C();        // required: creates the expander mutex of pcf8574_*
   dtcManagerInit(); // required: pcf8574_* calls dtcManagerSetActive()
   dtcManagerClearAll();
 
@@ -543,9 +671,16 @@ int main(void) {
   RUN_TEST(test_scan_timings_follow_the_frame_period);
   RUN_TEST(test_scan_without_the_sensor_inputs_is_reported_uncovered);
 
-  RUN_TEST(test_pcf8574_write_targets_expected_address);
-  RUN_TEST(test_pcf8574_write_changes_address_free_after_release);
+  RUN_TEST(test_init_i2c_starts_each_bus_at_its_rate);
+  RUN_TEST(test_pcf8574_write_uses_only_the_expander_bus);
+  RUN_TEST(test_pcf8574_write_releases_the_expander_bus);
   RUN_TEST(test_pcf8574_write_invalid_pin_is_noop);
+  RUN_TEST(test_pcf8574_bus_fault_sets_and_clears_dtc);
+  RUN_TEST(test_pcf8574_ignores_a_fault_on_the_adjustometer_bus);
+  RUN_TEST(test_adjustometer_read_does_not_wait_for_the_expander);
+  RUN_TEST(test_pcf8574_write_of_another_bit_waits_for_the_expander_mutex);
+  RUN_TEST(test_pwm_init_inverts_the_pins_of_the_tc4427_drivers);
+  RUN_TEST(test_pwm_write_keeps_the_command_at_the_end_of_the_period);
   RUN_TEST(test_pcf8574_read_returns_set_bit);
   RUN_TEST(test_pcf8574_read_returns_cleared_bit);
   RUN_TEST(test_pcf8574_read_invalid_pin_returns_false);

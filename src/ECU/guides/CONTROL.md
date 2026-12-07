@@ -252,6 +252,24 @@ noise that moves with the code timing (30 mV between a flash and an SRAM build o
 control). While the scan runs but the mean is stale, the scale holds; without a running scan
 the snapshot remains its source.
 
+The ECU divider measures the power stage rail. The Adjustometer measures the same rail behind
+the diode that feeds its board and the 5 V regulator (D2 on the ECU board), so it reads lower
+by the drop across that diode, and the learned scale carries that drop. Every step checks one
+reading against the other. An ECU reading outside its calibrated 5-17 V range is the wrong one
+while the Adjustometer reports a valid 8-15 V: the Adjustometer reading takes over through the
+50 ms filter, without prediction, and the scale keeps its last value. Above 17 V the rail counts
+as too high once the Adjustometer reads above its own range as well; a reading below that range
+confirms nothing, and either way the ECU reading keeps scaling the command down. The
+Adjustometer's own voltage flag counts against it only when the ECU reading with the learned
+scale lies in normal operation, 8 V to 16.3 V, and more than 1.5 V away from it. A healthy
+alternator charging a weak battery holds the rail up to 16.3 V, and the Adjustometer flags such
+a rail once it reads more than 15 V behind the diode. With no local reading and the flag set,
+the command assumes 16.3 V, the highest expected supply, so the fallback cannot raise the
+drive. A fault that lasts 500 ms raises P0560 (ECU reading), P0563 (rail above 17 V) or U190B
+(Adjustometer reading), and the first step without it clears the active code. A stopped pump
+compares nothing and leaves the codes as they are. The codes only report and never change the
+drive.
+
 ### Learning coil resistance
 
 Resistance estimation uses the same historical PWM-latch matching as the

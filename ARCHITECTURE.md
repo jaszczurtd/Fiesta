@@ -20,8 +20,8 @@ for development commands and the module guides for control details.
    ┌───────────┐ ◄──────────► Clocks          gauges, TFT, oil, speed, EGT, GPS
    │    ECU    │ ◄──────────  Fiesta_clock    RTC time in UTC, air temperatures
    │  RP2350,  │
-   │ two cores │ ◄── I²C ───  Adjustometer    VP37 pump position (0x57)
-   │           │ ─── I²C ───► PCF8574         relays (0x38)
+   │ two cores │ ◄── I²C0 ──  Adjustometer    VP37 pump position (0x57)
+   │           │ ─── I²C1 ──► PCF8574         relays (0x20)
    │           │ ─── CAN1 ──► OBD-II port
    └─────┬─────┘ ◄─ ADC, GPIO, PWM ─► sensors and actuators
          │
@@ -218,15 +218,22 @@ frames stop. The fuel temperature DID `DD02` answers the same way while the
 Adjustometer reports a fuel sensor fault or stops answering. A sensor fault that
 every good Adjustometer frame reports for `ECU_FUEL_TEMP_FAULT_CONFIRM_MS`
 (`src/ECU/config.h`) raises U190A; the first frame without it clears the active
-code. A bus-off controller or a refused
-transmit raises U0073; its failure type byte (`DTC_DETAIL_*`) names the frame
-that failed, and the UDS DTC record carries it as the third DTC byte.
+code. VP37 compares the ECU supply reading with the Adjustometer's on every
+control step. A fault that lasts for `ECU_SUPPLY_FAULT_CONFIRM_MS` raises P0560
+when the ECU reading is the wrong one, U190B when the Adjustometer's is, and
+P0563 when the ECU reads the rail above 17 V and the Adjustometer reads above
+its own range. These codes only report and never change the drive. A bus-off
+controller or a refused transmit raises U0073; its failure type byte
+(`DTC_DETAIL_*`) names the frame that failed, and the UDS DTC record carries it
+as the third DTC byte.
 
 ### I²C
 
-The ECU is the master on its bus, with Adjustometer at `0x57` and the PCF8574
-relay expander at `0x38`. Clocks and Fiesta_clock run separate I²C buses
-for their own sensors.
+The ECU masters two I²C buses. The Adjustometer has I²C0 (GP0/GP1, 400 kHz)
+to itself at `0x57`. The PCF8574 relay expander sits at `0x20` on I²C1
+(GP2/GP3) at its rated 100 kHz, so relay writes never hold up the VP37
+position reads. Clocks and Fiesta_clock run separate I²C buses for their own
+sensors.
 
 ### USB
 

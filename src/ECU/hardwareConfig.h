@@ -29,9 +29,16 @@
 // device_tree.json (rp2350-plus by default, rp2040-plus on the same PCB); the
 // code reads the JH_HW_* macros of the generated jh_hardware.h directly.
 
-// The PCF8574A writes use the default I2C bus 0.
-#if JH_HW_BUS_I2C_INDEX != 0
-#error "the ECU drives its I2C devices on bus 0"
+// The Adjustometer has the i2c bus to itself; the PCF8574 expander runs on
+// i2cExpander at the 100 kHz of its rating, which its binding enforces.
+#if JH_HW_NODE_ADJUSTOMETER_BUS_INDEX != JH_HW_BUS_I2C_INDEX
+#error "the Adjustometer belongs on the i2c bus of device_tree.json"
+#endif
+#if JH_HW_NODE_EXPANDER_BUS_INDEX != JH_HW_BUS_I2C_EXPANDER_INDEX
+#error "the expander belongs on the i2cExpander bus of device_tree.json"
+#endif
+#if JH_HW_BUS_I2C_INDEX == JH_HW_BUS_I2C_EXPANDER_INDEX
+#error "the Adjustometer and the expander need separate I2C controllers"
 #endif
 // The Adjustometer firmware answers at the address of its protocol header.
 #if JH_HW_NODE_ADJUSTOMETER_ADDRESS != ADJUSTOMETER_I2C_ADDR

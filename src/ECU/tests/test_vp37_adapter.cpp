@@ -113,27 +113,31 @@ void test_vp37_invalid_timing_or_pid_step_disables_output(void) {
   setupPumpForProcessTests(pump);
   VP37_setPositionDemandPercentage(pump, 50);
   VP37_enableVP37(pump, true);
-  hal_mock_i2c_reset_write_log();
+  hal_mock_i2c_reset_write_log_bus(JH_HW_NODE_EXPANDER_BUS_INDEX);
   pump->pidTimeUpdate = 0.0f;
   VP37_process(pump);
   TEST_ASSERT_FALSE(pump->vp37Initialized);
   uint8_t latch = 0xff;
-  TEST_ASSERT_EQUAL_INT(1, hal_mock_i2c_get_write_frame(0, &latch, 1));
+  TEST_ASSERT_EQUAL_INT(1, hal_mock_i2c_get_write_frame_bus(
+                               JH_HW_NODE_EXPANDER_BUS_INDEX, 0, &latch, 1));
   TEST_ASSERT_EQUAL_UINT8(0, latch & (1U << JH_HW_NODE_VP37_PIN_ENABLE_INDEX));
 
   pump->vp37Initialized = true;
   pump->pidTimeUpdate = VP37_PID_TIME_UPDATE;
   VP37_enableVP37(pump, true);
   injectAdjRegisterData(4600, 144, 26, ADJ_STATUS_OK);
-  hal_mock_i2c_reset_write_log();
+  hal_mock_i2c_reset_write_log_bus(JH_HW_NODE_EXPANDER_BUS_INDEX);
   pump->output.finalPWM = 700;
   hal_pid_controller_set_tf(pump->pid.controller, -1.0f);
   VP37_process(pump);
   TEST_ASSERT_FALSE(pump->vp37Initialized);
   TEST_ASSERT_EQUAL_INT32(0, pump->output.finalPWM);
   TEST_ASSERT_EQUAL_INT32(0, pump->output.lastPWMval);
-  const int lastFrame = hal_mock_i2c_get_write_frame_count() - 1;
-  TEST_ASSERT_EQUAL_INT(1, hal_mock_i2c_get_write_frame(lastFrame, &latch, 1));
+  const int lastFrame =
+      hal_mock_i2c_get_write_frame_count_bus(JH_HW_NODE_EXPANDER_BUS_INDEX) - 1;
+  TEST_ASSERT_EQUAL_INT(
+      1, hal_mock_i2c_get_write_frame_bus(JH_HW_NODE_EXPANDER_BUS_INDEX,
+                                          lastFrame, &latch, 1));
   TEST_ASSERT_EQUAL_UINT8(0, latch & (1U << JH_HW_NODE_VP37_PIN_ENABLE_INDEX));
 }
 
@@ -343,6 +347,95 @@ void test_adjustometer_status_flags_do_not_auto_set_dtc(void) {
     (void)VP37_readAdjustometer(pump);
   }
   TEST_ASSERT_EQUAL_UINT8(0, dtcManagerCount(DTC_KIND_ACTIVE));
+}
+
+static bool dtcIs(uint16_t code, dtc_kind_t kind) {
+  uint16_t codes[32] = {0};
+  const uint8_t count = dtcManagerGetCodes(kind, codes, 32);
+  for (uint8_t i = 0U; i < count; i++) {
+    if (codes[i] == code) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* One control step with its frame and ECU reading, then what core 0 takes
+ * from the published status. */
+static void publishSupplyStep(VP37Pump *pump, uint8_t adjTenths,
+                              uint8_t adjStatus, float localVolts) {
+  hal_mock_set_millis(hal_millis() + 5U);
+  injectAdjRegisterData(4600, adjTenths, 49U, adjStatus);
+  injectLocalSupplyVoltage(localVolts);
+  VP37_process(pump);
+  vp37AdapterPublish(pump);
+}
+
+static VP37Pump *supplyFaultPump(void) {
+  vp37AdapterResetForTest();
+  vp37AdapterGiveToControlForTest();
+  VP37Pump *pump = &getECUContext()->injectionPump;
+  setupPumpForProcessTests(pump);
+  VP37_setPositionDemandPercentage(pump, 50.0f);
+  publishSupplyStep(pump, 135U, ADJ_STATUS_OK, 13.5f);
+  return pump;
+}
+
+void test_supply_faults_raise_their_codes_after_the_confirm_time(void) {
+  VP37Pump *pump = supplyFaultPump();
+  // One faulty step between good ones never becomes a stored code.
+  publishSupplyStep(pump, 135U, ADJ_STATUS_OK, 18.81f);
+  publishSupplyStep(pump, 135U, ADJ_STATUS_OK, 13.5f);
+  TEST_ASSERT_EQUAL_UINT8(0, dtcManagerCount(DTC_KIND_STORED));
+
+  const struct {
+    uint8_t adjTenths;
+    uint8_t adjStatus;
+    float localVolts;
+    uint16_t code;
+  } faults[] = {
+      // The ECU reading saturated while the Adjustometer sees 13.5 V.
+      {135U, ADJ_STATUS_OK, 18.81f, DTC_SYSTEM_VOLTAGE_MALFUNCTION},
+      // Both readings above their ranges: the rail itself.
+      {185U, ADJ_STATUS_VOLTAGE_BAD, 18.5f, DTC_SYSTEM_VOLTAGE_HIGH},
+      // The Adjustometer flags a lost reading on a healthy rail.
+      {0U, ADJ_STATUS_VOLTAGE_BAD, 13.5f, DTC_ADJ_VOLTAGE_BAD},
+  };
+  for (const auto &fault : faults) {
+    publishSupplyStep(pump, fault.adjTenths, fault.adjStatus, fault.localVolts);
+    const uint32_t startedMs = hal_millis();
+    while (!hal_elapsed_u32(hal_millis() + 5U, startedMs,
+                            ECU_SUPPLY_FAULT_CONFIRM_MS)) {
+      publishSupplyStep(pump, fault.adjTenths, fault.adjStatus,
+                        fault.localVolts);
+      TEST_ASSERT_FALSE(dtcIs(fault.code, DTC_KIND_ACTIVE));
+    }
+    publishSupplyStep(pump, fault.adjTenths, fault.adjStatus, fault.localVolts);
+    TEST_ASSERT_TRUE(dtcIs(fault.code, DTC_KIND_ACTIVE));
+    TEST_ASSERT_EQUAL_UINT8(1, dtcManagerCount(DTC_KIND_ACTIVE));
+    // The first status without the fault clears the active code.
+    publishSupplyStep(pump, 135U, ADJ_STATUS_OK, 13.5f);
+    TEST_ASSERT_FALSE(dtcIs(fault.code, DTC_KIND_ACTIVE));
+    TEST_ASSERT_TRUE(dtcIs(fault.code, DTC_KIND_STORED));
+    TEST_ASSERT_TRUE(pump->vp37Initialized);
+  }
+}
+
+void test_stopped_pump_raises_no_supply_code(void) {
+  VP37Pump *pump = supplyFaultPump();
+  publishSupplyStep(pump, 135U, ADJ_STATUS_OK, 18.81f);
+  VP37_stop(pump);
+  VP37_process(pump); // publishes a stop made outside the step
+  // The fault stays published, but a stopped pump compares nothing.
+  VP37Status status = {};
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_readStatus(pump, &status));
+  TEST_ASSERT_FALSE(status.initialized);
+  TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_LOCAL, status.supplyFaults);
+  for (uint32_t i = 0U; i < (2U * ECU_SUPPLY_FAULT_CONFIRM_MS) / 5U; i++) {
+    hal_mock_set_millis(hal_millis() + 5U);
+    vp37AdapterPublish(pump);
+  }
+  TEST_ASSERT_EQUAL_UINT8(0, dtcManagerCount(DTC_KIND_STORED));
 }
 // ── Start-up calibration and the owner of the pump ───────────────────────────
 
@@ -705,6 +798,8 @@ int main(void) {
   RUN_TEST(test_dtc_array_covers_adjustometer_codes);
   RUN_TEST(test_supply_voltage_reads_the_local_divider_regardless_of_the_bus);
   RUN_TEST(test_adjustometer_status_flags_do_not_auto_set_dtc);
+  RUN_TEST(test_supply_faults_raise_their_codes_after_the_confirm_time);
+  RUN_TEST(test_stopped_pump_raises_no_supply_code);
   RUN_TEST(test_vp37_reinitialization_does_not_exhaust_pwm_channels);
   RUN_TEST(test_startup_repeats_a_failed_calibration_twice_then_stops_the_pump);
   RUN_TEST(test_startup_repeats_interruptions_by_the_engine_without_counting);

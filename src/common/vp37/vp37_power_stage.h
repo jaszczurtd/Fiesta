@@ -8,8 +8,9 @@
  * "vp37ScanAux" input that shares the current scan (ECU sensor multiplexer,
  * bench demand pot). The ECU and the pump bench wire their own pins; the
  * parts and values come from the type, through the JH_HW_NODE_VP37_* macros.
- * Both actuator drives are active low: a command is written as
- * VP37_PWM_RESOLUTION minus the command. Drive settings and control tuning
+ * A command takes the end of each PWM period: the board writes
+ * VP37_PWM_RESOLUTION minus the command, on a pin whose polarity follows the
+ * activeLow property of the node. Drive settings and control tuning
  * are in vp37_config.h, the drive frequency in vp37_drive_config.h because
  * the Adjustometer build reads it too.
  */

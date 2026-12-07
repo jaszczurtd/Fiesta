@@ -77,14 +77,22 @@ void test_dtc_detail_is_recorded_kept_and_persisted(void) {
 }
 
 void test_dtc_every_entry_with_timestamp_and_detail_persists(void) {
-  // The KV index holds 32 keys; the whole registry with timestamps, the
-  // schema records and the parameter blob must fit (rev99 bench, 2026-09-25:
-  // a separate detail key per entry overflowed it).
+  // The KV index must hold the whole registry with timestamps, the schema
+  // records and the other ECU keys: parameter blob, VP37 calibration and the
+  // bench counter (rev99 bench, 2026-09-25: a separate detail key per entry
+  // overflowed it).
   static const uint16_t codes[] = {
-      DTC_OBD_CAN_INIT_FAIL, DTC_PCF8574_COMM_FAIL,    DTC_PWM_CHANNEL_NOT_INIT,
-      DTC_DPF_COMM_LOST,     DTC_EGT_COMM_LOST,        DTC_ADJ_COMM_LOST,
-      DTC_ADJ_SIGNAL_LOST,   DTC_ADJ_FUEL_TEMP_BROKEN, DTC_ADJ_VOLTAGE_BAD,
-      DTC_RPM_IRQ_INIT_FAIL, DTC_CAN_BUS_FAULT};
+      DTC_OBD_CAN_INIT_FAIL,    DTC_PCF8574_COMM_FAIL,
+      DTC_PWM_CHANNEL_NOT_INIT, DTC_DPF_COMM_LOST,
+      DTC_EGT_COMM_LOST,        DTC_ADJ_COMM_LOST,
+      DTC_ADJ_SIGNAL_LOST,      DTC_ADJ_FUEL_TEMP_BROKEN,
+      DTC_ADJ_VOLTAGE_BAD,      DTC_RPM_IRQ_INIT_FAIL,
+      DTC_CAN_BUS_FAULT,        DTC_SYSTEM_VOLTAGE_MALFUNCTION,
+      DTC_SYSTEM_VOLTAGE_HIGH};
+  static const uint16_t otherKeys[] = {0xDA10u, 0xDA11u, 0xDF00u};
+  for (size_t i = 0; i < COUNTOF(otherKeys); i++) {
+    TEST_ASSERT_EQUAL_INT(HAL_OK, hal_kv_set_u32_ex(otherKeys[i], 1u));
+  }
   rtcTimeStore(1767268800u); // 2026-01-01 12:00:00 UTC
   for (size_t i = 0; i < COUNTOF(codes); i++) {
     dtcManagerSetActiveDetail(codes[i], true, (uint8_t)(0x80u + i));
@@ -178,6 +186,10 @@ void test_find_dtc_index_returns_expected_slots(void) {
   TEST_ASSERT_EQUAL_INT(1, findDtcIndex(DTC_PCF8574_COMM_FAIL));
   TEST_ASSERT_EQUAL_INT(8, findDtcIndex(DTC_ADJ_VOLTAGE_BAD));
   TEST_ASSERT_EQUAL_INT(9, findDtcIndex(DTC_RPM_IRQ_INIT_FAIL));
+  // Stored KV records follow the index, so later entries only append.
+  TEST_ASSERT_EQUAL_INT(10, findDtcIndex(DTC_CAN_BUS_FAULT));
+  TEST_ASSERT_EQUAL_INT(11, findDtcIndex(DTC_SYSTEM_VOLTAGE_MALFUNCTION));
+  TEST_ASSERT_EQUAL_INT(12, findDtcIndex(DTC_SYSTEM_VOLTAGE_HIGH));
 }
 
 void test_rpm_irq_init_failure_is_reportable_and_persistent(void) {

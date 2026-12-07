@@ -11258,7 +11258,7 @@
 			)
 			(embedded_fonts no)
 		)
-		(symbol "Interface_Expansion:PCF8574AP"
+		(symbol "Interface_Expansion:PCF8574P"
 			(exclude_from_sim no)
 			(in_bom yes)
 			(on_board yes)
@@ -11271,7 +11271,7 @@
 					(justify left)
 				)
 			)
-			(property "Value" "PCF8574AP"
+			(property "Value" "PCF8574P"
 				(at 3.302 14.732 0)
 				(effects
 					(font
@@ -11298,7 +11298,7 @@
 					(hide yes)
 				)
 			)
-			(property "Description" "8-bit I/O Expander, I2C interface, interrupt output, fixed address bits 0b0111xxx, DIP-16"
+			(property "Description" "8-bit I/O Expander, I2C interface, interrupt output, fixed address bits 0b0100xxx, DIP-16"
 				(at 0 0 0)
 				(effects
 					(font
@@ -11325,7 +11325,7 @@
 					(hide yes)
 				)
 			)
-			(symbol "PCF8574AP_0_1"
+			(symbol "PCF8574P_0_1"
 				(rectangle
 					(start -7.62 12.7)
 					(end 7.62 -10.16)
@@ -11338,7 +11338,7 @@
 					)
 				)
 			)
-			(symbol "PCF8574AP_1_1"
+			(symbol "PCF8574P_1_1"
 				(pin input line
 					(at -10.16 10.16 0)
 					(length 2.54)
@@ -31586,7 +31586,7 @@
 		)
 	)
 	(symbol
-		(lib_id "Interface_Expansion:PCF8574AP")
+		(lib_id "Interface_Expansion:PCF8574P")
 		(at 162.56 129.54 180)
 		(unit 1)
 		(exclude_from_sim no)
@@ -31603,7 +31603,7 @@
 				(justify right)
 			)
 		)
-		(property "Value" "PCF8574AP"
+		(property "Value" "PCF8574P"
 			(at 148.59 143.51 0)
 			(effects
 				(font
@@ -31630,7 +31630,7 @@
 				(hide yes)
 			)
 		)
-		(property "Description" "8-bit I/O Expander, I2C interface, interrupt output, fixed address bits 0b0111xxx, DIP-16"
+		(property "Description" "8-bit I/O Expander, I2C interface, interrupt output, fixed address bits 0b0100xxx, DIP-16"
 			(at 162.56 129.54 0)
 			(effects
 				(font

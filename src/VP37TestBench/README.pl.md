@@ -35,7 +35,8 @@ a piny własny `device_tree.json`; odczytuje je
 [vp37_power_stage.h](../../src/common/vp37/vp37_power_stage.h).
 
 [vp37_bench_adapter.c](../../src/VP37TestBench/vp37_bench_adapter.c) obsługuje dwa
-kanały PWM aktywne stanem niskim, włączenie napędu przez GPIO zamiast PCF8574
+kanały PWM dla odwracających driverów stanowiska (`activeLow` true w jego
+`device_tree.json`), włączenie napędu przez GPIO zamiast PCF8574
 oraz I²C bez muteksu, bo magistrala ma jednego użytkownika. Zarówno stanowisko,
 jak ECU przez [ecu_hal_config.h](../../src/ECU/ecu_hal_config.h), dołączają
 [vp37_hal_config.h](../../src/common/vp37/vp37_hal_config.h). Każda faza I²C ma limit

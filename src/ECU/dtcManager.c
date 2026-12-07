@@ -26,9 +26,8 @@
 #define DTC_KV_KEY_FLAGS_BASE 0xD800u
 #define DTC_KV_KEY_TIMESTAMP_BASE 0xD900u
 /* The flags record carries the ISO failure type byte in bits 8..15: one KV
- * key per entry, within the store's 32-key index (schema, migration marker,
- * flags and timestamp per entry, ECU parameter blob). Older records leave
- * those bits zero. */
+ * key per entry, within the store's key index (budget at
+ * DTC_KV_ENTRY_CAPACITY). Older records leave those bits zero. */
 #define DTC_KV_DETAIL_SHIFT 8u
 #define DTC_KV_FLAGS_MASK 0xFFu
 #define DTC_PERSIST_RETRY_MS 1000u
@@ -52,8 +51,8 @@ typedef struct {
 } dtc_entry_t;
 
 typedef struct {
-  dtc_entry_t dtcs[11];
-  bool persistPending[11];
+  dtc_entry_t dtcs[13];
+  bool persistPending[13];
   bool clearPending;
   bool storageReady;
   bool schemaPending;
@@ -75,7 +74,10 @@ static dtc_manager_state_t s_dtcState = {
              {DTC_ADJ_FUEL_TEMP_BROKEN, false, false, false, 0, 0u},
              {DTC_ADJ_VOLTAGE_BAD, false, false, false, 0, 0u},
              {DTC_RPM_IRQ_INIT_FAIL, false, false, false, 0, 0u},
-             {DTC_CAN_BUS_FAULT, false, false, false, 0, 0u}},
+             {DTC_CAN_BUS_FAULT, false, false, false, 0, 0u},
+             /* New entries go last: the KV keys follow the index. */
+             {DTC_SYSTEM_VOLTAGE_MALFUNCTION, false, false, false, 0, 0u},
+             {DTC_SYSTEM_VOLTAGE_HIGH, false, false, false, 0, 0u}},
     .persistPending = {false},
     .clearPending = false,
     .storageReady = false,
@@ -91,16 +93,19 @@ m_mutex_def(dtcManagerMutex);
 #define DTC_COUNT ((uint8_t)COUNTOF(s_dtcState.dtcs))
 
 /* Keys this module holds at once: schema, migration marker, one flags word
- * and one timestamp per entry; the ECU parameter blob takes one more. The
- * store indexes HAL_KV_MAX_KEYS distinct keys (32 in HAL builds without the
- * define). Growing the registry past the index fails every persist. */
-#define DTC_KV_ENTRY_CAPACITY 11u
+ * and one timestamp per entry. The ECU parameter blob, the VP37 calibration
+ * and the bench KV test counter take three more. The store indexes
+ * HAL_KV_MAX_KEYS distinct keys (32 in HAL builds without the define).
+ * Growing the registry past the index fails every persist. */
+#define DTC_KV_ENTRY_CAPACITY 13u
+#define DTC_KV_OTHER_KEYS 3u
 #ifdef HAL_KV_MAX_KEYS
 #define DTC_KV_INDEX_CAPACITY HAL_KV_MAX_KEYS
 #else
 #define DTC_KV_INDEX_CAPACITY 32u
 #endif
-#if (2u + (2u * DTC_KV_ENTRY_CAPACITY) + 1u) > DTC_KV_INDEX_CAPACITY
+#if (2u + (2u * DTC_KV_ENTRY_CAPACITY) + DTC_KV_OTHER_KEYS) >                  \
+    DTC_KV_INDEX_CAPACITY
 #error "DTC key-value records exceed the store's key index"
 #endif
 _Static_assert(COUNTOF(s_dtcState.dtcs) == DTC_KV_ENTRY_CAPACITY,

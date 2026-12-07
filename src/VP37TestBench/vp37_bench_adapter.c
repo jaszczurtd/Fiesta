@@ -69,8 +69,14 @@ static int32_t vp37BenchPotRaw(void) {
                        VP37_BENCH_POT_RAW_MAX);
 }
 
-/** @brief The command as the power stage takes it: active low, like valToPWM
- * writes it on the ECU. */
+// The bench writes the plain pin, low at the end of the period. That conducts
+// only through inverting drivers; the ECU inverts the pin for the others.
+#if JH_HW_NODE_VP37_PROP_ACTIVE_LOW == 0
+#error "the bench adapter drives only activeLow VP37 power stages"
+#endif
+
+/** @brief The command as the power stage takes it: at the end of each period,
+ * like the ECU writes it, on the low pin of the inverting drivers. */
 static void vp37BenchWrite(hal_pwm_freq_channel_t channel, int32_t command) {
   if (channel != NULL) {
     hal_pwm_freq_write(channel, (VP37_PWM_RESOLUTION - command));

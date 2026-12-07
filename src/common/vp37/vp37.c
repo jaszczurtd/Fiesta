@@ -199,6 +199,7 @@ VP37InitStatus VP37_initWithCalibration(VP37Pump *self,
   self->supply.localScale = 1.0f;
   self->supply.localReady = false;
   self->supply.overRange = false;
+  self->supply.faults = 0U;
   self->pidTimeUpdate = VP37_PID_TIME_UPDATE;
   self->pid.tf = VP37_PID_TF;
   self->pid.topKd = VP37_PID_TOP_KD;

@@ -26,8 +26,8 @@ Przed wgraniem sprawdź rewizję płytki oraz assembly procesora.
 
 | Sprzęt | Związek z firmware | Pozostałe prace lub ograniczenie |
 | --- | --- | --- |
-| Obecne okablowanie ECU z Waveshare RP2350-Plus lub RP2040-Plus | Bieżące assembly `rp2350-plus` i `rp2040-plus`. Adjustometer i ekspander współdzielą I²C0. | PCF8574A pracuje z ustawionymi 400 kHz mimo znamionowych 100 kHz. Zobacz [interfejsy ECU](../src/ECU/guides/BENCH.pl.md#obraz-stanowiskowy-i-sprzęt). |
-| [ECU PCB 3](../Fiesta_pcbs/ecu/README.pl.md) | Nowa płytka rozdziela magistrale Adjustometera i ekspandera oraz używa nieodwracającego TC4427. | Dostosowanie magistral i polaryzacji wyjść, potem walidacja na wykonanej płytce. Nie należy zakładać zgodności z obecnym firmware. |
+| Wcześniejsze okablowanie ECU z PCF8574A pod `0x38` na wspólnej I²C0 | Nie pasuje już do bieżącego firmware, który szuka ekspandera na I²C1 i steruje pinami PWM pod nieodwracające drivery. | Dla tej płytki zbuduj rewizję firmware sprzed rozdzielenia magistral. |
+| [ECU PCB 3](../Fiesta_pcbs/ecu/README.pl.md) z Waveshare RP2350-Plus lub RP2040-Plus | Assembly `rp2350-plus` i `rp2040-plus` opisują jej magistrale: sam Adjustometer na I²C0 przy 400 kHz, PCF8574 pod `0x20` na I²C1 przy 100 kHz. Piny PWM odpowiadają jej nieodwracającym driverom TC4427. Zobacz [interfejsy ECU](../src/ECU/guides/BENCH.pl.md#obraz-stanowiskowy-i-sprzęt). | Przed podłączeniem stopnia mocy sprawdź poziomy pinów PWM od resetu do pierwszej komendy, potem sprawdź całość na płytce. |
 | [Płytka Fiesta_clock](../Fiesta_pcbs/clock/README.pl.md) | Nowy projekt używa DS3231 Mini, który obsługuje domyślny firmware; wariant PCF8563 służy starszej płytce. | Dostosowanie i sprawdzenie przeliczenia nowego dzielnika napięcia. |
 | [Płytka Clocks](../Fiesta_pcbs/dashboard/Clocks/README.pl.md) | Sprzęt zestawu wskaźników i jego instrukcja montażu. | Zasilanie z USB albo samochodu, nigdy jednocześnie. |
 | [Płytka Adjustometera](../Fiesta_pcbs/vp37_adjustometer/adjustometer/README.pl.md) | Czujnik położenia dla ECU i osobnego VP37TestBench. | Sprawdzenie obu zasilań, wspólnej masy i kolejności pomiaru bazowego. |

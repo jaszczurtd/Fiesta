@@ -767,13 +767,15 @@ void test_vp37_board_services_stay_fixed_after_init_and_stop(void) {
                    vp37ModuleCallbacks()->writeQuantityPwm);
 }
 
+// A localVolts of 0 leaves the ECU divider at the frame's voltage.
 static void runSupplyCycles(VP37Pump *pump, uint32_t &ms, uint32_t count,
                             int16_t position, uint8_t adjVoltageTenths,
-                            float localVolts) {
+                            float localVolts,
+                            uint8_t adjStatus = ADJ_STATUS_OK) {
   for (uint32_t i = 0U; i < count; i++) {
     ms += 5U;
     hal_mock_set_millis(ms);
-    injectAdjRegisterData(position, adjVoltageTenths, 49U, ADJ_STATUS_OK);
+    injectAdjRegisterData(position, adjVoltageTenths, 49U, adjStatus);
     if (localVolts > 0.0f) {
       injectLocalSupplyVoltage(localVolts);
     }
@@ -948,6 +950,8 @@ void test_vp37_voltage_compensation_uses_fast_local_adc_and_fallback(void) {
   VP37_process(pump);
   TEST_ASSERT_FALSE(pump->supply.localReady);
   TEST_ASSERT_FLOAT_WITHIN(.05f, 12.0f, pump->supply.inputVolts);
+  // The Adjustometer sees a valid rail, so the missing ECU reading is wrong.
+  TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_LOCAL, pump->supply.faults);
   for (uint32_t i = 0U; i < 50U; i++) {
     ms += 5U;
     hal_mock_set_millis(ms);
@@ -1025,15 +1029,26 @@ void test_vp37_voltage_compensation_uses_safe_dual_fault_fallback(void) {
     TEST_ASSERT_FLOAT_WITHIN(.001f, VP37_MAX_EXPECTED_SUPPLY_VOLTAGE,
                              pump->supply.inputVolts);
     TEST_ASSERT_TRUE(pump->supply.correction <= 1.5f);
+    // Neither reading contradicts the other: the rail may really be low.
+    TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
   }
-  TEST_ASSERT_FLOAT_WITHIN(.01f, .8f, pump->supply.correction);
+  TEST_ASSERT_FLOAT_WITHIN(
+      .01f, VP37_NOMINAL_VOLTAGE / VP37_MAX_EXPECTED_SUPPLY_VOLTAGE,
+      pump->supply.correction);
+}
+
+static uint8_t publishedSupplyFaults(const VP37Pump *pump) {
+  VP37Status status = {};
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_readStatus(pump, &status));
+  return status.supplyFaults;
 }
 
 void test_vp37_over_range_supply_keeps_reducing_the_command(void) {
   // Above 17 V the Adjustometer flags its reading bad and the local divider
   // saturates near 18.8 V. The saturated reading is a lower bound of the
-  // rail, so it must keep scaling the command down instead of the 15 V
-  // dual-fault value, which would raise the drive by a quarter.
+  // rail, so it must keep scaling the command down instead of the lower
+  // dual-fault value, which would raise the drive. The Adjustometer reads
+  // 18.5 V, above its range, so the step reports the rail itself as too high.
   VP37Pump *pump = vp37TestPump();
   setupPumpForProcessTests(pump);
   VP37_setPositionDemandPercentage(pump, 50.0f);
@@ -1055,6 +1070,9 @@ void test_vp37_over_range_supply_keeps_reducing_the_command(void) {
     TEST_ASSERT_FLOAT_WITHIN(.05f, pump->supply.localVolts * scale,
                              pump->supply.inputVolts);
     TEST_ASSERT_FLOAT_WITHIN(.001f, scale, pump->supply.localScale);
+    TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_OVERVOLTAGE, pump->supply.faults);
+    TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_OVERVOLTAGE,
+                            publishedSupplyFaults(pump));
   }
   TEST_ASSERT_FLOAT_WITHIN(.25f, 18.5f, pump->supply.heldVolts);
   TEST_ASSERT_LESS_THAN_FLOAT(VP37_NOMINAL_VOLTAGE / 17.0f,
@@ -1064,6 +1082,165 @@ void test_vp37_over_range_supply_keeps_reducing_the_command(void) {
   runSupplyCycles(pump, ms, 40U, 4600, 145U, 14.5f);
   TEST_ASSERT_FALSE(pump->supply.overRange);
   TEST_ASSERT_FLOAT_WITHIN(.1f, 14.5f, pump->supply.heldVolts);
+  TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
+  TEST_ASSERT_EQUAL_UINT8(0U, publishedSupplyFaults(pump));
+}
+
+void test_vp37_overvoltage_needs_the_adjustometer_above_its_range(void) {
+  // The Adjustometer reads the rail behind the diode that feeds its board,
+  // 0.7 V below the ECU divider at rest (bench 2026-12-07: 14.6 V against
+  // 15.3 V at GP28). On a healthy 16.3 V rail the ECU reading stays inside its
+  // range while the Adjustometer, at 15.6 V, already flags its reading: no
+  // fault. Above 17 V a reading above the Adjustometer's range confirms the
+  // rail is too high; a reading below that range confirms nothing.
+  VP37Pump *pump = vp37TestPump();
+  setupPumpForProcessTests(pump);
+  VP37_setPositionDemandPercentage(pump, 50.0f);
+  uint32_t ms = 0U;
+  runSupplyCycles(pump, ms, 40U, 4600, 146U, 15.3f);
+  TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
+  const float scale = pump->supply.localScale;
+  TEST_ASSERT_FLOAT_WITHIN(.02f, 14.6f / 15.3f, scale);
+
+  runSupplyCycles(pump, ms, 40U, 4600, 156U, 16.3f, ADJ_STATUS_VOLTAGE_BAD);
+  TEST_ASSERT_FALSE(pump->supply.overRange);
+  TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
+  TEST_ASSERT_EQUAL_UINT8(0U, publishedSupplyFaults(pump));
+
+  runSupplyCycles(pump, ms, 40U, 4600, 75U, 17.4f, ADJ_STATUS_VOLTAGE_BAD);
+  TEST_ASSERT_TRUE(pump->supply.overRange);
+  TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
+  TEST_ASSERT_EQUAL_UINT8(0U, publishedSupplyFaults(pump));
+  TEST_ASSERT_FLOAT_WITHIN(.001f, scale, pump->supply.localScale);
+  TEST_ASSERT_FLOAT_WITHIN(.05f, pump->supply.localVolts * scale,
+                           pump->supply.inputVolts);
+
+  runSupplyCycles(pump, ms, 1U, 4600, 167U, 17.4f, ADJ_STATUS_VOLTAGE_BAD);
+  TEST_ASSERT_TRUE(pump->supply.overRange);
+  TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_OVERVOLTAGE, pump->supply.faults);
+  TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_OVERVOLTAGE,
+                          publishedSupplyFaults(pump));
+}
+
+void test_vp37_ecu_supply_outside_its_range_hands_over_to_the_adjustometer(
+    void) {
+  // Bench 2026-12-06: a damaged U6 held GP28 at full scale, 18.81 V, while
+  // the rail and the Adjustometer read 13.5 V. Against a valid Adjustometer
+  // reading the ECU reading outside 5-17 V is the wrong one: the Adjustometer
+  // scales the command and the step reports it, with the scale kept.
+  VP37Pump *pump = vp37TestPump();
+  setupPumpForProcessTests(pump);
+  VP37_setPositionDemandPercentage(pump, 50.0f);
+  uint32_t ms = 0U;
+  runSupplyCycles(pump, ms, 40U, 4600, 135U, 13.5f);
+  TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
+  const float scale = pump->supply.localScale;
+
+  for (uint32_t i = 0U; i < 80U; i++) {
+    runSupplyCycles(pump, ms, 1U, 4600, 135U, 18.81f);
+    TEST_ASSERT_TRUE(pump->supply.overRange);
+    TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_LOCAL, pump->supply.faults);
+    TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_LOCAL,
+                            publishedSupplyFaults(pump));
+    TEST_ASSERT_FLOAT_WITHIN(.001f, 13.5f, pump->supply.inputVolts);
+    TEST_ASSERT_TRUE(pump->supply.localReady);
+    TEST_ASSERT_FLOAT_WITHIN(.001f, scale, pump->supply.localScale);
+  }
+  TEST_ASSERT_FLOAT_WITHIN(.01f, 13.5f, pump->supply.heldVolts);
+  TEST_ASSERT_FLOAT_WITHIN(.001f, VP37_NOMINAL_VOLTAGE / 13.5f,
+                           pump->supply.correction);
+
+  // A missing ECU reading hands over the same way.
+  runSupplyCycles(pump, ms, 1U, 4600, 135U, 1.0f);
+  TEST_ASSERT_FALSE(pump->supply.overRange);
+  TEST_ASSERT_FALSE(pump->supply.localReady);
+  TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_LOCAL, pump->supply.faults);
+  TEST_ASSERT_FLOAT_WITHIN(.001f, 13.5f, pump->supply.inputVolts);
+
+  // Back inside its range the ECU reading scales the command again.
+  runSupplyCycles(pump, ms, 40U, 4600, 135U, 13.5f);
+  TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
+  TEST_ASSERT_EQUAL_UINT8(0U, publishedSupplyFaults(pump));
+  TEST_ASSERT_FLOAT_WITHIN(.05f, 13.5f, pump->supply.heldVolts);
+}
+
+void test_vp37_out_of_range_period_mean_hands_over_without_a_prediction(void) {
+  // The period mean scales the command through the voltage prediction. Once
+  // the Adjustometer contradicts it, the slow reading takes over on the
+  // filtered path, so no slope from the wrong means leads the command.
+  VP37Pump *pump = vp37TestPump();
+  setupPumpForProcessTests(pump);
+  pump->thermal.observationEnabled = true;
+  pump->supply.cycleEnabled = true;
+  pump->supply.cycleValid = true;
+  pump->supply.cycleVolts = 13.5f;
+  pump->supply.cycleUs = 0U;
+  pump->supply.localReady = true;
+  pump->supply.localScale = 1.0f;
+  VP37_setPositionDemandPercentage(pump, 50);
+  hal_mock_set_micros(0U);
+  injectAdjRegisterData(4500, 135U, 49U, ADJ_STATUS_OK);
+  VP37_process(pump);
+  TEST_ASSERT_TRUE(pump->supply.cycleUsed);
+  TEST_ASSERT_TRUE(pump->supply.predictionReady);
+  TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
+
+  pump->supply.cycleVolts = 17.5f;
+  pump->supply.cycleUs = 5000U;
+  hal_mock_set_micros(5000U);
+  injectAdjRegisterData(4500, 135U, 49U, ADJ_STATUS_OK);
+  VP37_process(pump);
+  TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_LOCAL, pump->supply.faults);
+  TEST_ASSERT_FALSE(pump->supply.cycleUsed);
+  TEST_ASSERT_FALSE(pump->supply.predictionReady);
+  TEST_ASSERT_FLOAT_WITHIN(.001f, 0.0f, pump->supply.predictionVolts);
+  TEST_ASSERT_FLOAT_WITHIN(.001f, 13.5f, pump->supply.inputVolts);
+}
+
+void test_vp37_adjustometer_voltage_flag_counts_against_a_clear_ecu_reading(
+    void) {
+  // The Adjustometer flags its reading outside 8-15 V, while a healthy
+  // alternator charging a weak battery holds the rail above 15 V: the flag
+  // alone is no fault. The flagged reading is wrong when the ECU reading, with
+  // the learned scale, lies in normal operation (8 V up to the highest
+  // expected supply) and farther than the margin from it. Outside normal
+  // operation, cranking included, nothing is attributed.
+  VP37Pump *pump = vp37TestPump();
+  setupPumpForProcessTests(pump);
+  VP37_setPositionDemandPercentage(pump, 50.0f);
+  uint32_t ms = 0U;
+  runSupplyCycles(pump, ms, 20U, 4600, 135U, 13.5f);
+  TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
+  const float margin = (float)VP37_SUPPLY_COMPARE_MARGIN_TV * 0.1f;
+  const uint8_t aboveRange = (uint8_t)(ADJ_VOLTAGE_MAX_TV + 4U);
+  const float aboveVolts = (float)aboveRange * 0.1f;
+
+  const struct {
+    uint8_t adjTenths;
+    float localVolts;
+    bool fault;
+  } cases[] = {
+      {0U, 13.5f, true},    // the reading lost on a healthy rail
+      {255U, 13.5f, true},  // the reading stuck at full scale
+      {0U, 15.5f, true},    // lost while a weak battery is charged
+      {155U, 15.5f, false}, // both see that charge above 15 V
+      {75U, 7.5f, false},   // cranking: both see the rail below the range
+      {0U, 7.5f, false},    // below normal operation nothing is attributed
+      {255U, VP37_MAX_EXPECTED_SUPPLY_VOLTAGE + 0.2f, false}, // nor above it
+      {79U, 8.2f, false}, // just inside the bottom end, within the margin
+      {aboveRange, aboveVolts - margin + 0.1f, false}, // inside the margin
+      {aboveRange, aboveVolts - margin - 0.1f, true},  // just outside it
+  };
+  for (const auto &c : cases) {
+    runSupplyCycles(pump, ms, 1U, 4600, c.adjTenths, c.localVolts,
+                    ADJ_STATUS_VOLTAGE_BAD);
+    TEST_ASSERT_EQUAL_INT(
+        c.fault, (pump->supply.faults & VP37_SUPPLY_FAULT_ADJUSTOMETER) != 0U);
+    TEST_ASSERT_EQUAL_INT(c.fault, (publishedSupplyFaults(pump) &
+                                    VP37_SUPPLY_FAULT_ADJUSTOMETER) != 0U);
+    // A flagged Adjustometer never makes the ECU reading the wrong one.
+    TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults & VP37_SUPPLY_FAULT_LOCAL);
+  }
 }
 
 void test_vp37_voltage_scale_follows_gradual_supply_changes_closely(void) {
@@ -8178,6 +8355,12 @@ int main(void) {
       test_vp37_cycle_voltage_selection_rejects_stale_invalid_and_rest_samples);
   RUN_TEST(test_vp37_voltage_compensation_uses_safe_dual_fault_fallback);
   RUN_TEST(test_vp37_over_range_supply_keeps_reducing_the_command);
+  RUN_TEST(test_vp37_overvoltage_needs_the_adjustometer_above_its_range);
+  RUN_TEST(
+      test_vp37_ecu_supply_outside_its_range_hands_over_to_the_adjustometer);
+  RUN_TEST(test_vp37_out_of_range_period_mean_hands_over_without_a_prediction);
+  RUN_TEST(
+      test_vp37_adjustometer_voltage_flag_counts_against_a_clear_ecu_reading);
   RUN_TEST(test_vp37_voltage_scale_follows_gradual_supply_changes_closely);
   RUN_TEST(
       test_vp37_scanned_supply_preserves_drive_during_fast_bidirectional_ramps);

@@ -2,13 +2,12 @@
   "$schema": "../JaszczurHAL/config/hardware/device_tree.schema.json",
   "schemaVersion": 1,
   "bindings": [
-    "../common/vp37/fiesta-vp37-power-stage.json",
-    "bindings/fiesta-pcf8574a-fast.json"
+    "../common/vp37/fiesta-vp37-power-stage.json"
   ],
   "nodes": {
     "canMain": { "compatible": "microchip,mcp2515" },
     "canObd": { "compatible": "microchip,mcp2515" },
-    "expander": { "compatible": "fiesta,pcf8574a-fast" },
+    "expander": { "compatible": "nxp,pcf8574" },
     "adjustometer": { "compatible": "jaszczurhal,i2c-device" },
     "glowPlugs": { "compatible": "jaszczurhal,gpio-output" },
     "fan": { "compatible": "jaszczurhal,gpio-output" },
@@ -17,10 +16,13 @@
     "glowPlugsLamp": { "compatible": "jaszczurhal,gpio-output" },
     "heatedWindowLeft": { "compatible": "jaszczurhal,gpio-output" },
     "heatedWindowRight": { "compatible": "jaszczurhal,gpio-output" },
-    "vp37": { "compatible": "fiesta,vp37-power-stage" },
+    "vp37": {
+      "compatible": "fiesta,vp37-power-stage",
+      "properties": { "activeLow": false }
+    },
     "turbo": {
       "compatible": "jaszczurhal,pwm-output",
-      "properties": { "activeLow": true }
+      "properties": { "activeLow": false }
     },
     "muxA": { "compatible": "jaszczurhal,gpio-output" },
     "muxB": { "compatible": "jaszczurhal,gpio-output" },
@@ -54,12 +56,18 @@
           "index": 0,
           "frequencyHz": 400000,
           "pins": { "sda": 0, "scl": 1 }
+        },
+        "i2cExpander": {
+          "kind": "i2c",
+          "index": 1,
+          "frequencyHz": 100000,
+          "pins": { "sda": 2, "scl": 3 }
         }
       },
       "nodes": {
         "canMain": { "present": true, "bus": "spi", "pins": { "cs": 17, "int": 15 } },
         "canObd": { "present": true, "bus": "spi", "pins": { "cs": 6, "int": 14 } },
-        "expander": { "present": true, "bus": "i2c", "address": "0x38" },
+        "expander": { "present": true, "bus": "i2cExpander", "address": "0x20" },
         "adjustometer": { "present": true, "bus": "i2c", "address": "0x57" },
         "glowPlugs": {
           "present": true,
@@ -126,12 +134,18 @@
           "index": 0,
           "frequencyHz": 400000,
           "pins": { "sda": 0, "scl": 1 }
+        },
+        "i2cExpander": {
+          "kind": "i2c",
+          "index": 1,
+          "frequencyHz": 100000,
+          "pins": { "sda": 2, "scl": 3 }
         }
       },
       "nodes": {
         "canMain": { "present": true, "bus": "spi", "pins": { "cs": 17, "int": 15 } },
         "canObd": { "present": true, "bus": "spi", "pins": { "cs": 6, "int": 14 } },
-        "expander": { "present": true, "bus": "i2c", "address": "0x38" },
+        "expander": { "present": true, "bus": "i2cExpander", "address": "0x20" },
         "adjustometer": { "present": true, "bus": "i2c", "address": "0x57" },
         "glowPlugs": {
           "present": true,

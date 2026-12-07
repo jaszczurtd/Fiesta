@@ -36,7 +36,8 @@ pins from its own `device_tree.json`, read through
 [`vp37_power_stage.h`](../../src/common/vp37/vp37_power_stage.h)) and the
 Adjustometer on the same I²C protocol. The bench adapter
 ([`vp37_bench_adapter.c`](../../src/VP37TestBench/vp37_bench_adapter.c)) provides
-the board services: the two PWM channels written active low like on the ECU,
+the board services: the two PWM channels written for its inverting drivers
+(`activeLow` true in its `device_tree.json`),
 the drive enable on a plain GPIO instead of the ECU's PCF8574, and the
 Adjustometer transfer without a bus mutex, because the bench I²C has one
 user. Like the ECU (through

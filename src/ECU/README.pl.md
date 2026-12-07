@@ -12,9 +12,9 @@ pomiarów. Algorytm opisuje strona [jak działa regulacja VP37](guides/CONTROL.p
 
 ## Przed włączeniem stanowiska
 
-- Ustal wersję płytki i połączenia. Obecne warianty `rp2350-plus` i
-  `rp2040-plus` używają tego samego okablowania ECU. Nowsza PCB 3 wymaga
-  dostosowania magistral I²C i polaryzacji wyjść w firmware; zobacz
+- Ustal wersję płytki i połączenia. Warianty `rp2350-plus` i `rp2040-plus`
+  opisują PCB 3 z jedną z dwóch płytek procesora. Wcześniejsze okablowanie ECU
+  wymaga starszej rewizji firmware; zobacz
   [zgodność sprzętu z firmware](../../doc/STATUS.pl.md#sprzęt-i-firmware).
 - Przygotuj repozytorium i toolchain według [instrukcji kompilacji](../../doc/BUILDING.pl.md).
   Otwórz w VS Code folder **`src/ECU`** i wybierz assembly odpowiadające

@@ -39,7 +39,10 @@ void setGlobalValue(int idx, float val);
 float getGlobalValue(int idx);
 
 /**
- * @brief Initialize the main I2C bus and recover it if needed.
+ * @brief Clear and start the Adjustometer bus and the expander bus, and
+ *        create the expander mutex.
+ * @note A failed step is logged; pcf8574_init() and the Adjustometer
+ *       baseline wait report the device faults.
  */
 void initI2C(void);
 
@@ -120,8 +123,9 @@ float getDriverDemandPercent(void);
 int32_t getPercentageEngineLoad(void);
 
 /**
- * @brief Initialize the PCF8574 expander output latch.
- * @return True on success, otherwise false.
+ * @brief Switch every PCF8574 expander output off.
+ * @return True on success, otherwise false; a failure sets
+ *         DTC_PCF8574_COMM_FAIL.
  */
 bool pcf8574_init(void);
 
@@ -150,7 +154,8 @@ void valToPWM(unsigned char pin, int32_t val);
 /**
  * @brief Write one PWM output without touching the DTC store.
  * @param pin Logical PWM output identifier.
- * @param val Command value in project PWM units; the output is active low.
+ * @param val Command value in project PWM units. It takes the end of each
+ *        period, on the pin polarity that pwm_init() set for the driver.
  * @return False when pwm_init() has not created a channel for @p pin.
  * @note For the VP37 control step: it must not wait on the DTC mutex, which
  * core 0 holds while it writes the DTC store.
@@ -271,17 +276,21 @@ void updateValsForDebug(void);
 
 /**
  * @brief Create PWM channel handles used by ECU outputs.
+ * @note Each pin gets the polarity of its driver from device_tree.json: the
+ *       activeLow property of the vp37 and turbo nodes. A channel whose
+ *       polarity cannot be set stays uncreated.
  */
 void pwm_init(void);
 
 /**
- * @brief Write one register address to an I2C device and read bytes back.
+ * @brief Write one register address to a device on the Adjustometer bus
+ *        and read bytes back.
  * @param address 7-bit device address.
  * @param reg Register address the read starts at.
  * @param data Destination of @p len bytes.
  * @param len Number of bytes to read.
  * @return HAL_OK, or the bus error of hal_i2c_write_read_bus_ex().
- * @note Holds i2cBusMutex for the whole transaction.
+ * @note Takes only the HAL lock of that bus, never the expander mutex.
  */
 hal_status_t i2cReadRegisters(uint8_t address, uint8_t reg, uint8_t *data,
                               size_t len);

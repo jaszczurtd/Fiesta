@@ -99,11 +99,11 @@ Its `rp2350-plus` assembly (Waveshare RP2350-Plus, the default) and
 `rp2040-plus` assembly (Waveshare RP2040-Plus) share the PCB and the wiring;
 `--assembly` or the VS Code assembly picker selects one. The interfaces are:
 
-- **I²C** at 400 kHz, ECU as master: Adjustometer at `0x57`, PCF8574A relay
-  expander at `0x38`. The PCF8574A is rated for 100 kHz, so it runs outside
-  its datasheet until it is replaced by a PCA8574A or gets its own bus. Its
-  local type in `src/ECU/bindings/` caps the bus at 400 kHz, so a faster
-  I²C clock fails the device tree check.
+- **I²C**, ECU as master on two buses. I²C0 (GP0/GP1, 400 kHz) carries only
+  the Adjustometer at `0x57`. I²C1 (GP2/GP3) carries the PCF8574 relay
+  expander at `0x20` at its rated 100 kHz; the HAL `nxp,pcf8574` type rejects
+  a faster clock in the device tree check. Each bus has its own lock, so an
+  expander write never delays a position read.
 - **SPI** shared by two MCP2515 CAN controllers, CAN0 for the car and CAN1 for
   the OBD-II port.
 - **ADC**: six analog inputs through the HC4051 multiplexer (coolant, oil and
@@ -112,7 +112,11 @@ Its `rp2350-plus` assembly (Waveshare RP2350-Plus, the default) and
   While the VP37 current scan runs it owns the converter, and the other analog
   reads come from its buffer.
 - **PWM** for the VP37 and N75 outputs; **GPIO** for the DPF lamp;
-  **GPIO interrupt** for the engine Hall sensor.
+  **GPIO interrupt** for the engine Hall sensor. Each PWM command takes the
+  end of its period, where the VP37 current scan expects conduction to stop.
+  The `activeLow` property of the `vp37` and `turbo` nodes sets the pin
+  polarity: false for the non-inverting TC4427 drivers of PCB 3, so
+  `pwm_init()` inverts those PWM outputs through `hal_pwm_freq_set_inverted()`.
 - **Flash-backed EEPROM** for DTCs and settings.
 
 ## Telemetry

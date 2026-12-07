@@ -25,10 +25,6 @@ extern "C" {
 #define ADJUSTOMETER_SIGNAL_LOSS_MIN_US 10000U
 #define ADJUSTOMETER_SIGNAL_LOSS_MAX_US 200000U
 
-// Supply voltage thresholds (tenths of a volt).
-#define ADJ_VOLTAGE_MIN_TV 80U  // 8.0 V
-#define ADJ_VOLTAGE_MAX_TV 150U // 15.0 V
-
 /**
  * @brief Initialize the I2C slave interface and default registers.
  */

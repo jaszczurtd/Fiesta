@@ -135,15 +135,20 @@ void vp37AdapterReadCalibration(const VP37Pump *pump, VP37AdapterCalInfo *out);
 
 /**
  * @brief Copy the fuel temperature and supply of a new Adjustometer frame from
- * the published status into F_FUEL_TEMP and F_VOLTS, and report a lasting fuel
- * sensor fault.
+ * the published status into F_FUEL_TEMP and F_VOLTS, and report lasting fuel
+ * sensor and supply faults.
  * @param pump Pump; only its published status is read.
  * @note Core 0, every loop pass: the control core never waits on the global
  * values. Without a valid fuel temperature (sensor fault, lost link, no frame
  * yet) F_FUEL_TEMP is 0 and isFuelTempValid() false. A fault reported by every
  * good frame for ECU_FUEL_TEMP_FAULT_CONFIRM_MS raises
  * DTC_ADJ_FUEL_TEMP_BROKEN; the first good frame without it clears the active
- * flag.
+ * flag. A supply fault every status of a running pump reports for
+ * ECU_SUPPLY_FAULT_CONFIRM_MS raises its DTC (VP37_SUPPLY_FAULT_LOCAL:
+ * DTC_SYSTEM_VOLTAGE_MALFUNCTION, VP37_SUPPLY_FAULT_OVERVOLTAGE:
+ * DTC_SYSTEM_VOLTAGE_HIGH, VP37_SUPPLY_FAULT_ADJUSTOMETER:
+ * DTC_ADJ_VOLTAGE_BAD); the first status without it clears the active flag. A
+ * stopped pump neither raises nor clears them.
  */
 void vp37AdapterPublish(const VP37Pump *pump);
 

@@ -16,6 +16,8 @@
 #define VP37_STATUS_FUEL_TEMP_VALID (1U << 1)
 #define VP37_STATUS_FUEL_TEMP_FAULT (1U << 2)
 #define VP37_STATUS_POSITION_VALID (1U << 3)
+/* VP37_SUPPLY_FAULT_* bits from here up. */
+#define VP37_STATUS_SUPPLY_FAULT_SHIFT 4U
 
 /* A copy starts at the sequence the first returns and stands when the second
  * accepts it; host tests interleave publications between the two. */
@@ -131,7 +133,9 @@ void VP37_publish(VP37Pump *self) {
           (self->vp37Initialized ? VP37_STATUS_INITIALIZED : 0U) |
           (fuelTempValid ? VP37_STATUS_FUEL_TEMP_VALID : 0U) |
           (fuelTempFault ? VP37_STATUS_FUEL_TEMP_FAULT : 0U) |
-          (positionValid ? VP37_STATUS_POSITION_VALID : 0U),
+          (positionValid ? VP37_STATUS_POSITION_VALID : 0U) |
+          (((uint32_t)self->supply.faults & VP37_SUPPLY_FAULT_MASK)
+           << VP37_STATUS_SUPPLY_FAULT_SHIFT),
       [VP37_STATUS_WORD_READ_COUNT] = self->feedback.readCount,
       [VP37_STATUS_WORD_FUEL_TEMP] = VP37_floatBits(self->feedback.fuelTempC),
       [VP37_STATUS_WORD_SUPPLY] = VP37_floatBits(self->feedback.supplyVolts),
@@ -231,6 +235,9 @@ static void VP37_decodeStatus(const uint32_t *words, VP37Status *out) {
       (words[VP37_STATUS_WORD_FLAGS] & VP37_STATUS_FUEL_TEMP_VALID) != 0U;
   out->fuelTempFault =
       (words[VP37_STATUS_WORD_FLAGS] & VP37_STATUS_FUEL_TEMP_FAULT) != 0U;
+  out->supplyFaults = (uint8_t)((words[VP37_STATUS_WORD_FLAGS] >>
+                                 VP37_STATUS_SUPPLY_FAULT_SHIFT) &
+                                VP37_SUPPLY_FAULT_MASK);
   out->supplyVolts = VP37_bitsFloat(words[VP37_STATUS_WORD_SUPPLY]);
 }
 

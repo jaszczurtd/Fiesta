@@ -202,6 +202,19 @@
 #error "ECU_FUEL_TEMP_FAULT_CONFIRM_MS must be in 100..10000 ms"
 #endif
 
+// VP37 compares the ECU supply reading with the Adjustometer's on every
+// control step (VP37_SUPPLY_FAULT_*). A fault the published status reports
+// for this long [ms] raises its DTC: P0560 for the ECU reading, P0563 for a
+// rail above 17 V, U190B for the Adjustometer reading; a status without it
+// clears the active code. The lower end stays above the time the Adjustometer
+// filter trails a fast supply change (about 50 ms). The codes only report and
+// never change the drive.
+#define ECU_SUPPLY_FAULT_CONFIRM_MS 500u
+#if (ECU_SUPPLY_FAULT_CONFIRM_MS < 100u) ||                                    \
+    (ECU_SUPPLY_FAULT_CONFIRM_MS > 10000u)
+#error "ECU_SUPPLY_FAULT_CONFIRM_MS must be in 100..10000 ms"
+#endif
+
 // Fiesta_clock sends its RTC time (0x130) every second; a received time stays
 // usable for DTC timestamps this long.
 #define RTC_TIME_MAX_AGE_MS 3000u

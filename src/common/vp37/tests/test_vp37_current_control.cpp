@@ -367,9 +367,8 @@ static SimulationResult simulateCurrentLoop(bool enabled,
         }
       }
     }
-    // valToPWM writes VP37_PWM_RESOLUTION - drive. The external driver is
-    // active LOW, so physical ON starts after compare and ends at the next
-    // wrap.
+    // valToPWM writes VP37_PWM_RESOLUTION - drive on a pin matched to the
+    // driver, so physical ON starts after compare and ends at the next wrap.
     const bool on =
         (us >= pwmPhaseUs) &&
         ((uint64_t)(us - cycleStart) * VP37_PWM_RESOLUTION >=

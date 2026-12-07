@@ -9,6 +9,7 @@
 
 #include <JaszczurHAL.h>
 
+#include "../adjustometer_protocol.h"
 #include "../vp37_drive_config.h"
 #include "vp37_maps.h"
 #include "vp37_power_stage.h"
@@ -624,8 +625,29 @@ JB_STATIC_ASSERT((VP37_PHYSICAL_LIMIT_PERCENT > VP37_PERCENT_MIN) &&
 // to the integrator for seconds.
 #define VP37_VOLTAGE_FILTER_S 0.05f
 // If both voltage sources fail, choose the highest expected supply so the
-// fallback cannot increase actuator drive.
-#define VP37_MAX_EXPECTED_SUPPLY_VOLTAGE 15.0f
+// fallback cannot increase actuator drive [0.1 V]. A healthy alternator
+// charging a weak battery holds the rail above 15.1 V, up to 16.3 V; 17 V and
+// more never occurs without a fault (user, 2026-12-07).
+#define VP37_MAX_EXPECTED_SUPPLY_TV 163U
+JB_STATIC_ASSERT((VP37_MAX_EXPECTED_SUPPLY_TV >= 163U) &&
+                     (VP37_MAX_EXPECTED_SUPPLY_TV <= 170U),
+                 "VP37_MAX_EXPECTED_SUPPLY_TV must be 16.3 V up to 17 V");
+#define VP37_MAX_EXPECTED_SUPPLY_VOLTAGE                                       \
+  ((float)VP37_MAX_EXPECTED_SUPPLY_TV * 0.1f)
+// A reading the Adjustometer flags bad is wrong when the ECU reading, with the
+// learned scale, lies in normal operation (ADJ_VOLTAGE_MIN_TV up to
+// VP37_MAX_EXPECTED_SUPPLY_TV) and farther than this from it [0.1 V]. The
+// lower end stays above the ripple of a single ECU snapshot (about 0.25 V) and
+// the 0.1 V step of the reading; the upper end is half the Adjustometer's
+// range, so a reading just past either end of it still counts against a rail
+// in its middle. The ECU confirms the fault only after it lasts, which covers
+// the lag of the Adjustometer filter in a fast change.
+#define VP37_SUPPLY_COMPARE_MARGIN_TV 15U
+JB_STATIC_ASSERT((VP37_SUPPLY_COMPARE_MARGIN_TV >= 5U) &&
+                     (VP37_SUPPLY_COMPARE_MARGIN_TV <=
+                      ((ADJ_VOLTAGE_MAX_TV - ADJ_VOLTAGE_MIN_TV) / 2U)),
+                 "VP37_SUPPLY_COMPARE_MARGIN_TV must be 0.5 V up to half the "
+                 "Adjustometer voltage range");
 
 // At a settled demand the climb floor includes negative learned integral trim.
 // It follows the slewed demand and releases above that demand.

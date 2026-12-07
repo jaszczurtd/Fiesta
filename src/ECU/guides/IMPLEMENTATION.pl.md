@@ -53,8 +53,9 @@ okresie stanowiskowym albo wyłączonym skanie prądu siatka działa bez synchro
 Telemetria stanowiskowa czeka na rdzeniu 0 na zakończenie kroku przed
 formatowaniem raportu: pobieranie kodu z flash na tym rdzeniu wydłużało krok
 średnio o około 300 µs. Bufor śladu zmienia właściciela przez jeden atomowy
-stan. Magistralę I²C z zatrzaskiem PCF8574 i menedżer DTC z pamięcią chronią
-muteksy. Flash zapisuje rdzeń 0.
+stan. Zatrzask PCF8574 i menedżer DTC z pamięcią chronią muteksy. Adjustometer
+ma własną magistralę I²C, a jego transfery biorą tylko blokadę HAL tej
+magistrali, nigdy muteks ekspandera. Flash zapisuje rdzeń 0.
 
 Rdzeń 1 odczytuje rejestry Adjustometera `0x05..0x34` w jednej transakcji I2C
 obejmującej 48 bajtów. Szybka ramka dostarcza wszystkie pola sterowania,
@@ -108,7 +109,7 @@ w RAM sprawdź mapy pamięci ELF obu wariantów firmware.
 | Plik | Zadanie |
 |---|---|
 | [start.c](../start.c) | Kolejność startu, timery, watchdog i pętle rdzeni. |
-| [sensors.c](../sensors.c) | Wejścia analogowe, filtrowane żądanie kierowcy, PCF8574 i odczyty I²C. |
+| [sensors.c](../sensors.c) | Wejścia analogowe, filtrowane żądanie kierowcy, PCF8574, odczyty I²C i kanały PWM z polaryzacją pinów dobraną do driverów. |
 | [can.c](../can.c) | Główne ramki CAN, w tym publikacja RPM. |
 | [obd-2.c](../obd-2.c) | Wejście OBD CAN i odpowiedzi ISO-TP. |
 | [obd_j1979.c](../obd_j1979.c) | Usługi SAE J1979 i PID Mode 01. |
@@ -118,7 +119,7 @@ w RAM sprawdź mapy pamięci ELF obu wariantów firmware.
 | [rpm.c](../rpm.c) | Obroty z przerwania czujnika Halla. |
 | [common/vp37](../../common/vp37/) | Sterownik współdzielony przez ECU i VP37TestBench. Listę [vp37_sources.txt](../../common/vp37/vp37_sources.txt) czyta CMake testów, a generator VS Code wpisuje ją do manifestów modułów z `sharedSources`. |
 | [vp37.c](../../common/vp37/vp37.c) | Start pompy, API żądania i cykl sterowania. |
-| [vp37_adapter.c](../vp37_adapter.c) | PWM ECU, enable PCF8574, blokada RPM, I²C Adjustometera, start, wartości `F_FUEL_TEMP`/`F_VOLTS` ze stanu publikowanego, ważność temperatury paliwa dla CAN i OBD oraz U190A po trwałej awarii czujnika paliwa. |
+| [vp37_adapter.c](../vp37_adapter.c) | PWM ECU, enable PCF8574, blokada RPM, I²C Adjustometera, start, wartości `F_FUEL_TEMP`/`F_VOLTS` ze stanu publikowanego, ważność temperatury paliwa dla CAN i OBD, U190A po trwałej awarii czujnika paliwa oraz P0560/P0563/U190B po trwałym błędzie zasilania. |
 | [vp37_adjustometer.c](../../common/vp37/vp37_adjustometer.c) | Ramki, diagnostyka i oczekiwanie na poziom odniesienia. |
 | [vp37_snapshot.c](../../common/vp37/vp37_snapshot.c) | Publikowanie i kopiowanie stanu bez blokady. |
 | [vp37_feedback.c](../../common/vp37/vp37_feedback.c) | Położenie ze znakiem, kalibracja skoku i granice podążające za temperaturą paliwa. |

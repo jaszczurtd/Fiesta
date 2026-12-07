@@ -20,13 +20,17 @@
 
 #include "../common/vp37/vp37_hal_config.h"
 
-#define HAL_ENABLE_I2C /* I2C master (PCF8574A, Adjustometer) */
+#define HAL_ENABLE_I2C /* I2C masters (Adjustometer, PCF8574)   */
 #ifndef HAL_ENABLE_KV
 #define HAL_ENABLE_KV /* KV store -> EEPROM                 */
 #endif
 #define HAL_ENABLE_CAN      /* Generic CAN API facade             */
 #define HAL_ENABLE_MCP2515  /* MCP2515 CAN backend                */
 #define HAL_ENABLE_PWM_FREQ /* Frequency-controlled PWM           */
+/* pwm_init() holds three channels (VP37 quantity and timing, turbo) and one
+ * slot stays spare; the default eight do not fit the RAM of the RP2040 bench
+ * image. */
+#define HAL_PWM_FREQ_MAX_CHANNELS 4u
 #define HAL_ENABLE_ADC_SCAN /* Hardware-paced shunt/supply scan   */
 #define HAL_ENABLE_CRYPTO   /* hal_crypto + hal_sc_auth (SC link) */
 #define HAL_ENABLE_SERIAL_COMMANDS

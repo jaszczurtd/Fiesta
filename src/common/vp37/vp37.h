@@ -256,6 +256,31 @@ typedef struct {
   bool softFloorActive;
 } VP37Pid;
 
+/** @name Supply plausibility faults
+ * Bits of VP37Supply::faults and VP37Status::supplyFaults. The ECU divider
+ * measures the power stage rail; the Adjustometer measures it behind the diode
+ * that feeds its board, so it reads less by the diode drop. Each bit names the
+ * reading the other one contradicts. They only report: none of them changes
+ * the drive.
+ * @{ */
+/** The ECU reading is outside its 5..17 V range while the Adjustometer
+ * reports a valid rail; the Adjustometer reading scales the command. */
+#define VP37_SUPPLY_FAULT_LOCAL (1U << 0)
+/** The ECU reading is above 17 V and the Adjustometer reads above
+ * ADJ_VOLTAGE_MAX_TV: the rail itself is too high. An Adjustometer reading
+ * below its range confirms nothing. */
+#define VP37_SUPPLY_FAULT_OVERVOLTAGE (1U << 1)
+/** The Adjustometer flags its reading outside ADJ_VOLTAGE_MIN_TV..
+ * ADJ_VOLTAGE_MAX_TV while the ECU, with the learned scale, sees the rail
+ * between ADJ_VOLTAGE_MIN_TV and VP37_MAX_EXPECTED_SUPPLY_VOLTAGE and more
+ * than VP37_SUPPLY_COMPARE_MARGIN_TV away from that reading. */
+#define VP37_SUPPLY_FAULT_ADJUSTOMETER (1U << 2)
+/** All supply fault bits. */
+#define VP37_SUPPLY_FAULT_MASK                                                 \
+  (VP37_SUPPLY_FAULT_LOCAL | VP37_SUPPLY_FAULT_OVERVOLTAGE |                   \
+   VP37_SUPPLY_FAULT_ADJUSTOMETER)
+/** @} */
+
 /** @brief Supply-voltage multiplier and the sources it is fused from. */
 typedef struct {
   bool cycleEnabled; /**< Full-period supply mean from the shunt
@@ -282,8 +307,9 @@ typedef struct {
   float previousLocalVolts; /**< Previous local ADC sample. */
   float localScale;         /**< Slow local-to-Adjustometer calibration. */
   bool localReady;          /**< Local ADC source has a previous sample. */
-  bool overRange;           /**< Local reading above the calibrated range;
-                                      it still scales the command down. */
+  bool overRange;           /**< Local reading above the calibrated range. */
+  uint8_t faults; /**< VP37_SUPPLY_FAULT_* bits of the latest comparison;
+                       the historical research law compares nothing. */
 } VP37Supply;
 
 /** @brief Thermal multiplier: the fuel-temperature model, the measured drive
@@ -446,9 +472,9 @@ typedef struct {
   uint32_t (*cyclicDelayMs)(void);
 } VP37Callbacks;
 
-/** @brief What each published status word holds: run, sensor-valid and
- * sensor-fault flags, the good-frame count, and the bit patterns of the two
- * floats. */
+/** @brief What each published status word holds: run, sensor-valid,
+ * sensor-fault and supply-fault flags, the good-frame count, and the bit
+ * patterns of the two floats. */
 enum {
   VP37_STATUS_WORD_FLAGS = 0,
   VP37_STATUS_WORD_READ_COUNT,
@@ -462,12 +488,14 @@ enum {
 
 /** @brief What every build reads of a pump from another core. */
 typedef struct {
-  bool initialized;   /**< The pump runs; false again after a stop. */
-  bool fuelTempValid; /**< Successful feedback with a valid fuel sensor. */
-  bool fuelTempFault; /**< The newest good frame reported a sensor fault. */
-  uint32_t readCount; /**< Good Adjustometer frames so far. */
-  float fuelTempC;    /**< Fuel temperature of the newest good frame [C]. */
-  float supplyVolts;  /**< Supply of the newest good frame [V]. */
+  bool initialized;     /**< The pump runs; false again after a stop. */
+  bool fuelTempValid;   /**< Successful feedback with a valid fuel sensor. */
+  bool fuelTempFault;   /**< The newest good frame reported a sensor fault. */
+  uint8_t supplyFaults; /**< VP37_SUPPLY_FAULT_* bits of the latest supply
+                             comparison; held while the pump is stopped. */
+  uint32_t readCount;   /**< Good Adjustometer frames so far. */
+  float fuelTempC;      /**< Fuel temperature of the newest good frame [C]. */
+  float supplyVolts;    /**< Supply of the newest good frame [V]. */
 } VP37Status;
 
 /** @brief Phase lock of the control grid to the latch of the quantity PWM. */

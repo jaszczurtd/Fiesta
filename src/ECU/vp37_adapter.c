@@ -71,37 +71,59 @@ static const VP37Callbacks k_vp37AdapterCallbacks = {
     .cyclicDelayMs = testsCyclicDelayMs,
 };
 
+/* One reported fault on its way to a DTC. */
+typedef struct {
+  uint32_t sinceMs; /* first sample of the current fault run */
+  bool run;         /* every sample since sinceMs had the fault */
+  bool confirmed;   /* the DTC is reported active */
+} VP37AdapterFault;
+
+/* The DTC of each supply fault bit VP37 publishes. */
+typedef struct {
+  uint8_t fault; /* VP37_SUPPLY_FAULT_* */
+  uint16_t code;
+} VP37AdapterSupplyDtc;
+
+static const VP37AdapterSupplyDtc k_vp37AdapterSupplyDtcs[] = {
+    {VP37_SUPPLY_FAULT_LOCAL, DTC_SYSTEM_VOLTAGE_MALFUNCTION},
+    {VP37_SUPPLY_FAULT_OVERVOLTAGE, DTC_SYSTEM_VOLTAGE_HIGH},
+    {VP37_SUPPLY_FAULT_ADJUSTOMETER, DTC_ADJ_VOLTAGE_BAD},
+};
+
 /* What core 0 took from the published status; no other core touches it. */
 typedef struct {
-  uint32_t reads;        /* good Adjustometer frames already copied */
-  uint32_t faultSinceMs; /* first good frame of the current fault run */
-  bool fuelTempValid;    /* F_FUEL_TEMP holds a measurement */
-  bool faultRun;         /* every good frame since faultSinceMs had the fault */
-  bool faultConfirmed;   /* DTC_ADJ_FUEL_TEMP_BROKEN is reported active */
+  uint32_t reads;            /* good Adjustometer frames already copied */
+  bool fuelTempValid;        /* F_FUEL_TEMP holds a measurement */
+  VP37AdapterFault fuelTemp; /* DTC_ADJ_FUEL_TEMP_BROKEN, per good frame */
+  VP37AdapterFault supply[COUNTOF(k_vp37AdapterSupplyDtcs)]; /* per status */
 } VP37AdapterPublished;
 
 static VP37AdapterPublished s_vp37Published;
 
 /**
- * @brief Raise or clear DTC_ADJ_FUEL_TEMP_BROKEN from one new good frame.
- * @param fault The frame reported a fuel temperature sensor fault.
+ * @brief Raise or clear one DTC from one new sample of its fault.
+ * @param fault Run of the fault so far; updated.
+ * @param code DTC the fault raises.
+ * @param present The sample reported the fault.
  * @param nowMs Current time [ms].
- * @note Frames lost on the bus neither confirm nor clear the fault. A
- * confirmed fault is asserted again with every faulty frame, so it returns
- * after a diagnostic clear while the sensor stays broken.
+ * @param confirmMs How long every sample must report the fault [ms].
+ * @note Samples that never arrive neither confirm nor clear the fault. A
+ * confirmed fault is asserted again with every faulty sample, so it returns
+ * after a diagnostic clear while the fault lasts.
  */
-static void vp37AdapterTrackFuelTempFault(bool fault, uint32_t nowMs) {
-  if (fault && !s_vp37Published.faultRun) {
-    s_vp37Published.faultSinceMs = nowMs;
+static void vp37AdapterTrackFault(VP37AdapterFault *fault, uint16_t code,
+                                  bool present, uint32_t nowMs,
+                                  uint32_t confirmMs) {
+  if (present && !fault->run) {
+    fault->sinceMs = nowMs;
   }
-  s_vp37Published.faultRun = fault;
+  fault->run = present;
   const bool confirmed =
-      fault && hal_elapsed_u32(nowMs, s_vp37Published.faultSinceMs,
-                               ECU_FUEL_TEMP_FAULT_CONFIRM_MS);
-  if (confirmed || s_vp37Published.faultConfirmed) {
-    dtcManagerSetActive(DTC_ADJ_FUEL_TEMP_BROKEN, confirmed);
+      present && hal_elapsed_u32(nowMs, fault->sinceMs, confirmMs);
+  if (confirmed || fault->confirmed) {
+    dtcManagerSetActive(code, confirmed);
   }
-  s_vp37Published.faultConfirmed = confirmed;
+  fault->confirmed = confirmed;
 }
 
 void vp37AdapterPublish(const VP37Pump *pump) {
@@ -109,13 +131,26 @@ void vp37AdapterPublish(const VP37Pump *pump) {
   if (VP37_readStatus(pump, &status) != HAL_OK) {
     return;
   }
+  const uint32_t nowMs = hal_millis();
   /* A lost link invalidates the fuel temperature at once, without a frame. */
   bool fuelTempChanged = status.fuelTempValid != s_vp37Published.fuelTempValid;
   if (status.readCount != s_vp37Published.reads) {
     s_vp37Published.reads = status.readCount;
-    vp37AdapterTrackFuelTempFault(status.fuelTempFault, hal_millis());
+    vp37AdapterTrackFault(&s_vp37Published.fuelTemp, DTC_ADJ_FUEL_TEMP_BROKEN,
+                          status.fuelTempFault, nowMs,
+                          ECU_FUEL_TEMP_FAULT_CONFIRM_MS);
     setGlobalValue(F_VOLTS, status.supplyVolts);
     fuelTempChanged = true;
+  }
+  /* A stopped pump compares nothing: its last supply faults stay published
+   * but neither confirm nor clear a code. */
+  if (status.initialized) {
+    for (size_t i = 0U; i < COUNTOF(k_vp37AdapterSupplyDtcs); i++) {
+      const VP37AdapterSupplyDtc *const dtc = &k_vp37AdapterSupplyDtcs[i];
+      vp37AdapterTrackFault(&s_vp37Published.supply[i], dtc->code,
+                            (status.supplyFaults & dtc->fault) != 0U, nowMs,
+                            ECU_SUPPLY_FAULT_CONFIRM_MS);
+    }
   }
   if (fuelTempChanged) {
     s_vp37Published.fuelTempValid = status.fuelTempValid;

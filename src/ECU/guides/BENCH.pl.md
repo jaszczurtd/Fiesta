@@ -99,17 +99,21 @@ jego telemetrii.
 RP2040-Plus) mają wspólne PCB i okablowanie; wybiera je `--assembly` lub
 wybór montażu w VS Code. Interfejsy:
 
-- **I²C 400 kHz:** ECU master, Adjustometer `0x57`, PCF8574A `0x38`.
-  PCF8574A dopuszcza 100 kHz, więc pracuje poza specyfikacją do wymiany na
-  PCA8574A lub wydzielenia magistrali. Typ lokalny w `bindings/` ogranicza
-  magistralę do 400 kHz; szybsza konfiguracja nie przejdzie kontroli drzewa.
+- **I²C:** ECU master na dwóch magistralach. I²C0 (GP0/GP1, 400 kHz) obsługuje
+  tylko Adjustometer `0x57`. Na I²C1 (GP2/GP3) pracuje ekspander przekaźników
+  PCF8574 `0x20` ze znamionowymi 100 kHz; typ HAL `nxp,pcf8574` odrzuca
+  szybszy zegar w kontroli drzewa. Każda magistrala ma własną blokadę, więc
+  zapis ekspandera nie opóźnia odczytu położenia.
 - **SPI:** dwa MCP2515, CAN0 dla samochodu, CAN1 dla OBD-II.
 - **ADC:** sześć wejść przez HC4051 (temperatury płynu, oleju i powietrza,
   przepustnica, paliwo, ciśnienie dolotu), zasilanie oraz bocznik VP37 na
   GPIO26 zarezerwowanym dla tego pomiaru. Skan prądu VP37 zajmuje ADC;
   pozostałe odczyty analogowe korzystają wtedy z jego bufora.
 - **PWM:** VP37 i N75; **GPIO:** kontrolka DPF; **przerwanie GPIO:** Hall
-  silnika.
+  silnika. Każda komenda PWM zajmuje koniec okresu, gdzie pomiar prądu VP37
+  oczekuje końca przewodzenia. Polaryzację pinów ustala właściwość `activeLow`
+  węzłów `vp37` i `turbo`: false dla nieodwracających driverów TC4427 PCB 3,
+  więc `pwm_init()` odwraca te wyjścia PWM przez `hal_pwm_freq_set_inverted()`.
 - **EEPROM emulowany we flash:** DTC i ustawienia.
 
 ## Telemetria

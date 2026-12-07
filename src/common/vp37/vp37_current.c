@@ -497,7 +497,7 @@ static hal_status_t HAL_RAM_FUNC(VP37_currentScanReducePeriod)(
   }
   out->glitches = glitches;
 
-  // With the active-low driver, ON occupies the end of the hardware period.
+  // The board writes the command at the end of the hardware period.
   out->latchUs =
       block->startUs + VP37_currentFramesToUs(periodLatch, block->frameNs);
   out->latchPeriodUs = periodUs;

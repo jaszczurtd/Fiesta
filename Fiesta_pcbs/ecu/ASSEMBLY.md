@@ -89,9 +89,9 @@ PCB3 follows the selected schematic. Electrical and thermal qualification remain
 
 - U1/U2 use GND on pin 3 and the existing `12V_PWR` power-stage rail on pin 6.
   C21/C22/C40 decouple that rail. TC4427 is deliberately non-inverting: LOW
-  turns the MOSFET off. Firmware for the existing inverted hardware must be
-  adapted and validated with the new hardware.
-  Review startup/reset bias, PWM polarity and transient protection of the driver
+  turns the MOSFET off. The firmware inverts the PWM pins for it; validate
+  that on the new hardware.
+  Review startup/reset bias and transient protection of the driver
   supply. The specified driver supply range is 4.5-18 V; see the
   [Microchip datasheet](https://ww1.microchip.com/downloads/en/DeviceDoc/20001422G.pdf).
   The [IRF540N datasheet](https://www.infineon.com/assets/row/public/documents/24/49/infineon-irf540n-datasheet-en.pdf)

@@ -12,9 +12,9 @@ control algorithm, read [how VP37 control works](guides/CONTROL.md).
 
 ## Before powering the bench
 
-- Identify the board and wiring. The current `rp2350-plus` and `rp2040-plus`
-  assemblies share the existing ECU wiring. The newer PCB 3 requires firmware
-  changes to its I²C buses and output polarity; see [hardware compatibility](../../doc/STATUS.md#hardware-and-firmware).
+- Identify the board and wiring. The `rp2350-plus` and `rp2040-plus`
+  assemblies describe PCB 3 with either processor board. The earlier ECU
+  wiring needs an older firmware revision; see [hardware compatibility](../../doc/STATUS.md#hardware-and-firmware).
 - Prepare the checkout and toolchain using the [build guide](../../doc/BUILDING.md).
   Open **`src/ECU`** as the VS Code folder, then select the assembly that matches
   the installed processor board.

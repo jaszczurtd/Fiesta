@@ -62,7 +62,9 @@ static sensors_runtime_state_t s_sensorsState = {.collantTableIdx = 0,
 
 m_mutex_def(analog4051Mutex);
 m_mutex_def(valueFieldsMutex);
-m_mutex_def(i2cBusMutex);
+// Orders the read-modify-write of pcf8574State with its transfer. The
+// Adjustometer bus never takes it, so a slow expander cannot delay feedback.
+TESTABLE_STATIC hal_mutex_t sensors_expanderMutex = NULL;
 
 /**
  * @brief Validate a global value index before accessing the value table.
@@ -106,22 +108,40 @@ static float sensors_readNtcViaMux(uint8_t muxChannel, size_t *tableIdx,
   return average_status == HAL_OK ? average : 0.0f;
 }
 
-// I2C bus recovery: toggle SCL up to 9 times on GPIO level to release
-// a slave that is holding SDA low (e.g. after master reset mid-transaction).
-// Must be called BEFORE Wire.begin() / hal_i2c_init().
+/**
+ * @brief Release one I2C bus and start its controller.
+ * @param bus I2C controller index.
+ * @param sda SDA pin.
+ * @param scl SCL pin.
+ * @param clockHz Bus clock in Hz.
+ */
+static void sensors_startI2cBus(uint8_t bus, uint8_t sda, uint8_t scl,
+                                uint32_t clockHz) {
+  // A transfer cut by a reset can leave a target holding SDA low; up to nine
+  // SCL pulses and a STOP release it before the controller starts.
+  hal_status_t status = hal_i2c_bus_clear_bus(bus, sda, scl);
+  if (!hal_status_is_error(status)) {
+    status = hal_i2c_init_bus(bus, sda, scl, clockHz);
+  }
+  if (hal_status_is_error(status)) {
+    derr("I2C%u start failed: %s", (unsigned)bus, hal_status_to_string(status));
+  }
+}
 
 /**
- * @brief Initialize the I2C bus and its mutex-protected access path.
+ * @brief Start the Adjustometer and expander buses and the expander mutex.
  */
 void initI2C(void) {
   static bool i2cMutexInited = false;
   if (!i2cMutexInited) {
-    m_mutex_init(i2cBusMutex);
+    m_mutex_init(sensors_expanderMutex);
     i2cMutexInited = true;
   }
-  hal_i2c_bus_clear(JH_HW_BUS_I2C_PIN_SDA, JH_HW_BUS_I2C_PIN_SCL);
-  hal_i2c_init(JH_HW_BUS_I2C_PIN_SDA, JH_HW_BUS_I2C_PIN_SCL,
-               JH_HW_BUS_I2C_FREQUENCY_HZ);
+  sensors_startI2cBus(JH_HW_BUS_I2C_INDEX, JH_HW_BUS_I2C_PIN_SDA,
+                      JH_HW_BUS_I2C_PIN_SCL, JH_HW_BUS_I2C_FREQUENCY_HZ);
+  sensors_startI2cBus(
+      JH_HW_BUS_I2C_EXPANDER_INDEX, JH_HW_BUS_I2C_EXPANDER_PIN_SDA,
+      JH_HW_BUS_I2C_EXPANDER_PIN_SCL, JH_HW_BUS_I2C_EXPANDER_FREQUENCY_HZ);
 }
 
 void initSPI(void) {
@@ -531,46 +551,39 @@ float readBarPressure(void) {
 }
 
 /**
- * @brief Translate an I2C end-transmission status code into readable text.
- * @param code HAL I2C end-transmission status code.
- * @return Constant string describing the error code.
+ * @brief Push the shadow latch to the expander.
+ * @return HAL_OK, or the bus error of hal_i2c_write_byte_bus_ex().
+ * @note The caller holds sensors_expanderMutex.
  */
-static const char *i2cEndTransmissionError(uint8_t code) {
-  switch (code) {
-  case 1:
-    return "data too long";
-  case 2:
-    return "NACK on address";
-  case 3:
-    return "NACK on data";
-  case 4:
-    return "other error";
-  case 5:
-    return "timeout";
-  default:
-    return "unknown";
+static hal_status_t sensors_expanderPushLatch(void) {
+  return hal_i2c_write_byte_bus_ex(JH_HW_NODE_EXPANDER_BUS_INDEX,
+                                   JH_HW_NODE_EXPANDER_ADDRESS,
+                                   s_sensorsState.pcf8574State, NULL);
+}
+
+/**
+ * @brief Log a failed expander transfer and update its DTC.
+ * @param operation Name of the calling operation.
+ * @param status Result of the transfer.
+ */
+static void sensors_expanderReport(const char *operation, hal_status_t status) {
+  const bool failed = hal_status_is_error(status);
+  if (failed) {
+    derr("%s: I2C%u 0x%02x: %s", operation,
+         (unsigned)JH_HW_NODE_EXPANDER_BUS_INDEX,
+         (unsigned)JH_HW_NODE_EXPANDER_ADDRESS, hal_status_to_string(status));
   }
+  dtcManagerSetActive(DTC_PCF8574_COMM_FAIL, failed);
 }
 
 bool pcf8574_init(void) {
+  m_mutex_enter_blocking(sensors_expanderMutex);
   s_sensorsState.pcf8574State = 0;
+  const hal_status_t status = sensors_expanderPushLatch();
+  m_mutex_exit(sensors_expanderMutex);
 
-  // i2cBusMutex orders every ECU transaction on the bus, the Adjustometer
-  // transfer of the other core included.
-  m_mutex_enter_blocking(i2cBusMutex);
-  bool success = false;
-  uint8_t notFound = hal_i2c_write_byte(JH_HW_NODE_EXPANDER_ADDRESS,
-                                        s_sensorsState.pcf8574State, &success);
-  m_mutex_exit(i2cBusMutex);
-
-  if (!success || notFound) {
-    derr("pcf8574_init: %s (endTx=%u)",
-         notFound ? i2cEndTransmissionError(notFound) : "write failed",
-         (unsigned)notFound);
-  }
-
-  dtcManagerSetActive(DTC_PCF8574_COMM_FAIL, (!success || notFound));
-  return (success && !notFound);
+  sensors_expanderReport("pcf8574_init", status);
+  return !hal_status_is_error(status);
 }
 
 void pcf8574_write(unsigned char pin, bool value) {
@@ -579,28 +592,20 @@ void pcf8574_write(unsigned char pin, bool value) {
     return;
   }
 
-  // Mutate the shadow latch under the bus mutex so concurrent
+  // Mutate the shadow latch under the expander mutex so concurrent
   // pcf8574_write() calls on two different pins cannot race on the
   // read-modify-write sequence (lost bit update). Also keeps the
   // I2C byte we push in sync with what we just stored locally.
-  m_mutex_enter_blocking(i2cBusMutex);
+  m_mutex_enter_blocking(sensors_expanderMutex);
   if (value) {
     bitSet(s_sensorsState.pcf8574State, pin);
   } else {
     bitClear(s_sensorsState.pcf8574State, pin);
   }
-  bool success = false;
-  uint8_t notFound = hal_i2c_write_byte(JH_HW_NODE_EXPANDER_ADDRESS,
-                                        s_sensorsState.pcf8574State, &success);
-  m_mutex_exit(i2cBusMutex);
+  const hal_status_t status = sensors_expanderPushLatch();
+  m_mutex_exit(sensors_expanderMutex);
 
-  if (!success || notFound) {
-    derr("pcf8574_write: %s (endTx=%u)",
-         notFound ? i2cEndTransmissionError(notFound) : "write failed",
-         (unsigned)notFound);
-  }
-
-  dtcManagerSetActive(DTC_PCF8574_COMM_FAIL, (!success || notFound));
+  sensors_expanderReport("pcf8574_write", status);
 }
 
 bool pcf8574_read(unsigned char pin) {
@@ -609,25 +614,20 @@ bool pcf8574_read(unsigned char pin) {
     return false;
   }
 
-  m_mutex_enter_blocking(i2cBusMutex);
-  bool readOk = false;
-  uint8_t raw = hal_i2c_read_byte(JH_HW_NODE_EXPANDER_ADDRESS, &readOk);
-  if (readOk) {
-    // Commit the refreshed shadow latch while still holding the bus mutex,
+  uint8_t raw = 0U;
+  m_mutex_enter_blocking(sensors_expanderMutex);
+  const hal_status_t status = hal_i2c_read_byte_bus_ex(
+      JH_HW_NODE_EXPANDER_BUS_INDEX, JH_HW_NODE_EXPANDER_ADDRESS, &raw);
+  if (!hal_status_is_error(status)) {
+    // Commit the refreshed shadow latch while still holding the mutex,
     // so pcf8574_write() cannot race on pcf8574State between the read and
     // the store.
     s_sensorsState.pcf8574State = raw;
   }
-  m_mutex_exit(i2cBusMutex);
+  m_mutex_exit(sensors_expanderMutex);
 
-  if (!readOk) {
-    derr("pcf8574_read: I2C read failed");
-    dtcManagerSetActive(DTC_PCF8574_COMM_FAIL, true);
-    return false;
-  }
-
-  dtcManagerSetActive(DTC_PCF8574_COMM_FAIL, false);
-  return (raw & (uint8_t)(1u << pin)) != 0;
+  sensors_expanderReport("pcf8574_read", status);
+  return !hal_status_is_error(status) && ((raw & (uint8_t)(1u << pin)) != 0);
 }
 
 /**
@@ -798,6 +798,39 @@ void updateValsForDebug(void) {
   }
 }
 
+/**
+ * @brief Create a PWM channel with the pin polarity of its driver.
+ * @param pin GPIO of the channel.
+ * @param frequencyHz PWM frequency.
+ * @param activeLow True when the driver conducts on a low pin.
+ * @return The channel, or NULL when it cannot be created or inverted.
+ * @note pwmWrite() puts the command at the end of each period, where the VP37
+ * current scan expects conduction to stop at the wrap that applies the next
+ * compare. The plain pin is low there, which suits an inverting driver; a
+ * driver that conducts on a high pin gets the inverted output.
+ */
+static hal_pwm_freq_channel_t sensors_createDriverPwm(unsigned char pin,
+                                                      uint32_t frequencyHz,
+                                                      bool activeLow) {
+  hal_pwm_freq_channel_t channel =
+      hal_pwm_freq_create(pin, frequencyHz, PWM_RESOLUTION);
+  if (channel != NULL) {
+    const hal_status_t status = hal_pwm_freq_set_inverted(channel, !activeLow);
+    if (hal_status_is_error(status)) {
+      // The wrong polarity would drive the load fully at rest; leave the
+      // channel unused, so writes report DTC_PWM_CHANNEL_NOT_INIT.
+      derr("PWM GP%u polarity: %s", (unsigned)pin,
+           hal_status_to_string(status));
+      hal_pwm_freq_destroy(channel);
+      channel = NULL;
+    }
+  }
+  return channel;
+}
+
+_Static_assert(HAL_PWM_FREQ_MAX_CHANNELS >= 3u,
+               "the HAL PWM pool must hold the three channels of pwm_init()");
+
 void pwm_init(void) {
   // Reinitialization replaces channels; do not abandon their pool slots.
   if (s_sensorsState.pwmVp37 != NULL) {
@@ -809,15 +842,18 @@ void pwm_init(void) {
   if (s_sensorsState.pwmAngle != NULL) {
     hal_pwm_freq_destroy(s_sensorsState.pwmAngle);
   }
-  s_sensorsState.pwmVp37 = hal_pwm_freq_create(
-      JH_HW_NODE_VP37_PIN_QUANTITY_PWM, VP37_PWM_FREQUENCY_HZ, PWM_RESOLUTION);
-  s_sensorsState.pwmTurbo = hal_pwm_freq_create(
-      JH_HW_NODE_TURBO_PIN_OUT, TURBO_PWM_FREQUENCY_HZ, PWM_RESOLUTION);
-  s_sensorsState.pwmAngle = hal_pwm_freq_create(
-      JH_HW_NODE_VP37_PIN_TIMING_PWM, ANGLE_PWM_FREQUENCY_HZ, PWM_RESOLUTION);
+  s_sensorsState.pwmVp37 = sensors_createDriverPwm(
+      JH_HW_NODE_VP37_PIN_QUANTITY_PWM, VP37_PWM_FREQUENCY_HZ,
+      JH_HW_NODE_VP37_PROP_ACTIVE_LOW != 0);
+  s_sensorsState.pwmTurbo =
+      sensors_createDriverPwm(JH_HW_NODE_TURBO_PIN_OUT, TURBO_PWM_FREQUENCY_HZ,
+                              JH_HW_NODE_TURBO_PROP_ACTIVE_LOW != 0);
+  s_sensorsState.pwmAngle = sensors_createDriverPwm(
+      JH_HW_NODE_VP37_PIN_TIMING_PWM, ANGLE_PWM_FREQUENCY_HZ,
+      JH_HW_NODE_VP37_PROP_ACTIVE_LOW != 0);
 }
 
-static hal_pwm_freq_channel_t sensors_pwmChannel(unsigned char pin) {
+TESTABLE_STATIC hal_pwm_freq_channel_t sensors_pwmChannel(unsigned char pin) {
   hal_pwm_freq_channel_t ch = NULL;
   switch (pin) {
   case JH_HW_NODE_TURBO_PIN_OUT:
@@ -842,6 +878,8 @@ bool pwmChannelReady(unsigned char pin) {
 bool pwmWrite(unsigned char pin, int32_t val) {
   const hal_pwm_freq_channel_t ch = sensors_pwmChannel(pin);
   if (ch != NULL) {
+    // The command takes the end of the period; pwm_init() matched the pin
+    // polarity to the driver.
     hal_pwm_freq_write(ch, (PWM_RESOLUTION - val));
   }
   return ch != NULL;
@@ -860,11 +898,10 @@ void valToPWM(unsigned char pin, int32_t val) {
 
 hal_status_t i2cReadRegisters(uint8_t address, uint8_t reg, uint8_t *data,
                               size_t len) {
-  m_mutex_enter_blocking(i2cBusMutex);
-  const hal_status_t status = hal_i2c_write_read_bus_ex(
-      JH_HW_BUS_I2C_INDEX, address, &reg, 1U, data, len);
-  m_mutex_exit(i2cBusMutex);
-  return status;
+  // The HAL bus lock orders the transfers of both cores; expander traffic
+  // runs on its own controller and lock.
+  return hal_i2c_write_read_bus_ex(JH_HW_BUS_I2C_INDEX, address, &reg, 1U, data,
+                                   len);
 }
 
 /**

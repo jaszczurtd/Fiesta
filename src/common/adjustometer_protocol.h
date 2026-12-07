@@ -18,6 +18,11 @@
 #define ADJ_STATUS_BASELINE_PENDING (1U << 2)
 #define ADJ_STATUS_VOLTAGE_BAD (1U << 3)
 
+/* ADJ_STATUS_VOLTAGE_BAD: the Adjustometer's own supply reading lies outside
+ * this range [0.1 V]. */
+#define ADJ_VOLTAGE_MIN_TV 80U  /* 8.0 V */
+#define ADJ_VOLTAGE_MAX_TV 150U /* 15.0 V */
+
 /*
  * Optional extension, version 2. Multi-byte values are big-endian.
  *

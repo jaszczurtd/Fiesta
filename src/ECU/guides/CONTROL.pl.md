@@ -254,6 +254,23 @@ kodu (30 mV między buildem z flasha i z SRAM tego samego sterowania). Gdy skan 
 a średnia jest nieaktualna, skala się nie zmienia; bez działającego skanu jej źródłem
 pozostaje odczyt lokalny.
 
+Dzielnik ECU mierzy szynę stopnia mocy. Adjustometer mierzy tę samą szynę za diodą, która
+zasila jego płytkę i stabilizator 5 V (D2 na płytce ECU), więc pokazuje mniej o spadek na tej
+diodzie, a wyuczona skala ten spadek uwzględnia. Każdy krok sprawdza jeden odczyt drugim.
+Odczyt ECU poza skalibrowanym zakresem 5-17 V jest błędny, gdy Adjustometer podaje ważne
+8-15 V: polecenie skaluje wtedy odczyt Adjustometera przez filtr 50 ms bez predykcji,
+a skala zostaje bez zmian. Powyżej 17 V szyna jest za wysoka, gdy także Adjustometer pokazuje
+odczyt ponad swoim zakresem; odczyt poniżej tego zakresu niczego nie potwierdza, a w obu
+przypadkach odczyt ECU dalej zmniejsza polecenie. Własna flaga napięcia Adjustometera świadczy
+przeciw niemu tylko wtedy, gdy odczyt ECU ze skalą leży w normalnej pracy, 8-16,3 V, i różni
+się od jego odczytu o więcej niż 1,5 V. Sprawny alternator przy słabym akumulatorze trzyma
+szynę do 16,3 V, a Adjustometer flaguje taką szynę, gdy za diodą pokazuje więcej niż 15 V.
+Bez odczytu lokalnego i z ustawioną flagą polecenie przyjmuje 16,3 V,
+najwyższe oczekiwane zasilanie, więc tryb zastępczy nie zwiększy napędu. Błąd trwający
+500 ms zgłasza P0560 (odczyt ECU), P0563 (szyna powyżej 17 V) albo U190B (odczyt
+Adjustometera), a pierwszy krok bez błędu zdejmuje aktywny kod. Zatrzymana pompa niczego
+nie porównuje i zostawia kody bez zmian. Kody tylko informują i nigdy nie zmieniają napędu.
+
 ### Wyznaczanie rezystancji cewki
 
 Estymator rezystancji używa historycznego dopasowania do zatrzaśniętego PWM,

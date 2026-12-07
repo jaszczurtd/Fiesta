@@ -84,8 +84,8 @@ typedef struct {
   uint32_t periodUs; /**< Falling-edge interval, unaffected by changing duty. */
   uint32_t onTimeUs;
   int32_t pwmCommand; /**< Duty reconstructed from measured gate timing. */
-  uint32_t latchUs;   /**< Falling edge before this ON phase: active-low PWM
-                         applies its next compare value at that wrap. */
+  uint32_t latchUs;   /**< Falling edge before this ON phase: conduction ends
+                         at the wrap that applies the next compare value. */
   uint32_t
       latchPeriodUs;  /**< Falling-edge interval containing this ON phase. */
   int32_t latchedPwm; /**< ON duty reconstructed against latchPeriodUs. */
@@ -206,7 +206,8 @@ uint32_t VP37_currentScanFrameNs(void);
  * supplyVolts and supplyValid describe the same period and are filled on
  * every return that found a period; read waveformValid before any amperes.
  * latchUs and latchedPwm use the preceding falling edge and fall-to-fall
- * interval: with an active-low driver, compare updates precede the ON rise.
+ * interval: conduction ends at the wrap, so compare updates precede the ON
+ * rise.
  * The result is available once the closing falling edge is confirmed; the
  * following rising edge is not needed. latchValid is independent of
  * waveformValid.

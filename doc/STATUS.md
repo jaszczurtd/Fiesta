@@ -27,8 +27,8 @@ Check the board revision as well as the processor assembly before uploading.
 
 | Hardware | Firmware relationship | Remaining work or constraint |
 | --- | --- | --- |
-| Existing ECU wiring with Waveshare RP2350-Plus or RP2040-Plus | Current `rp2350-plus` and `rp2040-plus` assemblies. Adjustometer and expander share I²C0. | The PCF8574A runs at the configured 400 kHz despite its 100 kHz rating. See [ECU interfaces](../src/ECU/guides/BENCH.md#bench-image-and-hardware). |
-| [ECU PCB 3](../Fiesta_pcbs/ecu/README.md) | New layout separates Adjustometer and expander buses and uses non-inverting TC4427 drive. | Adapt bus assignments and output polarity, then validate on the manufactured board. Current firmware must not be assumed to match it. |
+| Earlier ECU wiring with a PCF8574A at `0x38` on the shared I²C0 | No longer matches the current firmware, which looks for the expander on I²C1 and drives the PWM pins for non-inverting drivers. | Build a firmware revision from before the bus split for this board. |
+| [ECU PCB 3](../Fiesta_pcbs/ecu/README.md) with Waveshare RP2350-Plus or RP2040-Plus | The `rp2350-plus` and `rp2040-plus` assemblies follow its buses: the Adjustometer alone on I²C0 at 400 kHz, the PCF8574 at `0x20` on I²C1 at 100 kHz. The PWM pins follow its non-inverting TC4427 drivers. See [ECU interfaces](../src/ECU/guides/BENCH.md#bench-image-and-hardware). | Check the PWM pin levels from reset to the first command before connecting the power stage, then validate on the board. |
 | [Fiesta_clock PCB](../Fiesta_pcbs/clock/README.md) | New board uses DS3231 Mini, which the default firmware selects; a PCF8563 variant serves the older board. | Adapt and check the new voltage divider conversion. |
 | [Clocks PCB](../Fiesta_pcbs/dashboard/Clocks/README.md) | Dashboard hardware and its assembly instructions. | Use USB or vehicle power, never both. |
 | [Adjustometer PCB](../Fiesta_pcbs/vp37_adjustometer/adjustometer/README.md) | Position sensor used by the ECU and separate VP37TestBench. | Check both power rails, common ground and baseline startup order. |

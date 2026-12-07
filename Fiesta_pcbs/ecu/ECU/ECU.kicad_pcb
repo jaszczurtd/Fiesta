@@ -47796,7 +47796,7 @@
 				)
 			)
 		)
-		(property "Value" "PCF8574AP"
+		(property "Value" "PCF8574P"
 			(at 3.81 20.11 0)
 			(layer "F.Fab")
 			(hide yes)

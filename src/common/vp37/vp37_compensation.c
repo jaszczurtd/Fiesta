@@ -5,12 +5,17 @@
 #include "vp37_internal.h"
 #include <math.h>
 
+// A rail at or above this never occurs in the car and is a fault [V].
+#define VP37_SUPPLY_OVERVOLTAGE_V 17.0f
 #define VP37_LOCAL_VOLTAGE_VALID_MIN_V 5.0f
-// Upper end of the calibrated range. A reading above it still scales the
-// command: the divider saturates near 18.8 V, so a saturated reading is a
-// lower bound of the rail and can only reduce drive. It never trains the
-// scale. The 15 V dual-fault value is for a missing reading, not a high one.
-#define VP37_LOCAL_VOLTAGE_VALID_MAX_V 17.0f
+// Upper end of the calibrated range, at the overvoltage level. Unless the
+// Adjustometer contradicts it, a reading above it still scales the command:
+// the divider saturates near 18.8 V, so a saturated reading is a lower bound
+// of the rail and can only reduce drive. It never trains the scale.
+// VP37_MAX_EXPECTED_SUPPLY_VOLTAGE is for a missing reading, not a high one.
+#define VP37_LOCAL_VOLTAGE_VALID_MAX_V VP37_SUPPLY_OVERVOLTAGE_V
+// The Adjustometer flags its reading above this [V] (ADJ_STATUS_VOLTAGE_BAD).
+#define VP37_ADJUSTOMETER_VOLTAGE_MAX_V ((float)ADJ_VOLTAGE_MAX_TV * 0.1f)
 #define VP37_LOCAL_VOLTAGE_SCALE_FILTER_S 1.0f
 #define VP37_LOCAL_VOLTAGE_STABLE_DELTA_V 0.1f
 
@@ -151,6 +156,27 @@ static float VP37_predictSupplyVoltage(VP37Pump *self, float measuredVolts) {
                measuredVolts + self->supply.predictionVolts);
 }
 
+/**
+ * @brief Whether the ECU reading shows the Adjustometer reading wrong.
+ * @param ecuVolts ECU reading of the rail with the learned scale [V].
+ * @param adjustometerVolts Reading the Adjustometer flagged bad [V].
+ * @return True when the ECU sees the rail in normal operation, from
+ * ADJ_VOLTAGE_MIN_TV up to VP37_MAX_EXPECTED_SUPPLY_VOLTAGE, and more than
+ * VP37_SUPPLY_COMPARE_MARGIN_TV away from the Adjustometer reading.
+ * @note The flag alone is no fault: a healthy alternator holds the rail above
+ * the Adjustometer's 15 V, and both readings agree there. A fast change shows
+ * here while the Adjustometer filter trails it; the ECU confirms the fault
+ * only after it lasts.
+ */
+static bool VP37_adjustometerVoltageContradicted(float ecuVolts,
+                                                 float adjustometerVolts) {
+  const float minimum = (float)ADJ_VOLTAGE_MIN_TV * 0.1f;
+  const float margin = (float)VP37_SUPPLY_COMPARE_MARGIN_TV * 0.1f;
+  return (ecuVolts >= minimum) &&
+         (ecuVolts <= VP37_MAX_EXPECTED_SUPPLY_VOLTAGE) &&
+         (fabsf(ecuVolts - adjustometerVolts) > margin);
+}
+
 static float VP37_getCompensationInputVoltage(VP37Pump *self, float dt) {
   const bool quantityAtRest = VP37_demandAtRest(self);
   const uint32_t nowUs = hal_micros();
@@ -179,25 +205,48 @@ static float VP37_getCompensationInputVoltage(VP37Pump *self, float dt) {
   const bool localValid =
       localMeasured && (localVolts <= VP37_LOCAL_VOLTAGE_VALID_MAX_V);
   self->supply.overRange = localMeasured && !localValid;
+  // The step runs on a good, fresh Adjustometer frame only (VP37_process), so
+  // its flag describes the rail of this step.
   const bool adjustometerVoltageValid =
       (self->feedback.lastStatus & ADJ_STATUS_VOLTAGE_BAD) == 0U;
+  uint8_t faults = 0U;
   float resultVolts;
 
   if (!localMeasured) {
     self->supply.localReady = false;
-    resultVolts = adjustometerVoltageValid ? self->supply.lastVolts
-                                           : VP37_MAX_EXPECTED_SUPPLY_VOLTAGE;
+  }
+  if (!localValid && adjustometerVoltageValid) {
+    // The Adjustometer sees the rail, less the drop of the diode that feeds
+    // it, inside 8-15 V, so the ECU reading outside 5-17 V is the wrong one
+    // (bench 2026-12-06: a damaged U6 held GP28 at full scale, 18.81 V, while
+    // the Adjustometer read 13.5 V). The slow reading takes over through the
+    // fallback filter, with no slope from the period means; the scale keeps
+    // its last value.
+    faults |= VP37_SUPPLY_FAULT_LOCAL;
+    self->supply.cycleUsed = false;
+    resultVolts = self->supply.lastVolts;
+  } else if (!localMeasured) {
+    resultVolts = VP37_MAX_EXPECTED_SUPPLY_VOLTAGE;
   } else if (self->supply.overRange) {
-    // Above the calibrated range: scale with the last learned factor and
-    // leave the scale alone; the Adjustometer flags its own reading bad here.
+    // The divider saturates near 18.8 V, so the reading is a lower bound of
+    // the rail and, with the last learned factor, can only reduce the drive.
+    // The ECU divider measures the power stage rail itself. The Adjustometer
+    // reads it behind the diode that feeds its board (D2 on the ECU board;
+    // bench 2026-12-07 at rest: 14.6 V against 15.3 V at GP28), so a rail
+    // just above 17 V already lies above the Adjustometer's range. Its flag is
+    // set on this branch; a reading below its range confirms nothing.
+    if (self->feedback.supplyVolts > VP37_ADJUSTOMETER_VOLTAGE_MAX_V) {
+      faults |= VP37_SUPPLY_FAULT_OVERVOLTAGE;
+    }
     resultVolts = localVolts * self->supply.localScale;
   } else {
-    // The scale relates the Adjustometer rail to the scan's one-period mean,
-    // the value the drive path multiplies. A single snapshot carries the board
-    // noise of the moment the step reads it, and that moment moves with the
-    // code timing (bench 2026-11-22: 30 mV at rest between the flash and the
-    // SRAM build, the same period mean). Without a running scan the snapshot
-    // is the only local value and stays the source.
+    // The scale relates the Adjustometer reading, taken behind the diode in
+    // front of its board, to the scan's one-period mean, the value the drive
+    // path multiplies. A single snapshot carries the board noise of the moment
+    // the step reads it, and that moment moves with the code timing (bench
+    // 2026-11-22: 30 mV at rest between the flash and the SRAM build, the same
+    // period mean). Without a running scan the snapshot is the only local
+    // value and stays the source.
     const float learnVolts =
         scanMeanFresh ? scanned->supplyLatestVolts : localVolts;
     const float scaleTarget = hal_constrain(self->supply.lastVolts / learnVolts,
@@ -223,7 +272,15 @@ static float VP37_getCompensationInputVoltage(VP37Pump *self, float dt) {
     }
     self->supply.previousLocalVolts = localVolts;
     resultVolts = localVolts * self->supply.localScale;
+    // The scale stops learning once the flag is set, so a sudden fault of the
+    // Adjustometer reading shows against the scaled ECU reading.
+    if (!adjustometerVoltageValid &&
+        VP37_adjustometerVoltageContradicted(
+            learnVolts * self->supply.localScale, self->feedback.supplyVolts)) {
+      faults |= VP37_SUPPLY_FAULT_ADJUSTOMETER;
+    }
   }
+  self->supply.faults = faults;
   return resultVolts;
 }
 
