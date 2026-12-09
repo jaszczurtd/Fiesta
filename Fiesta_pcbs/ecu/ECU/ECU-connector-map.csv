@@ -12,7 +12,7 @@ Ford pin,Previous schematic references,Net,PCB status
 11,,unconnected-(J50-Pad11),NC
 12,J4,/EECV_12,connected
 13,J5,/EECV_13,connected
-14,J26,/EECV_14,connected
+14,J26,unconnected-(J50-Pad14),NC
 15,J34,/EECV_15,connected
 16,J35,/EECV_16,connected
 17,J10,/EECV_17,connected

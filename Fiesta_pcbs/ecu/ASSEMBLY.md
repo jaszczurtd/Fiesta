@@ -3,18 +3,17 @@
 [Board overview](README.md) · [Informacje po polsku](README.pl.md)
 
 Open `ECU/ECU.kicad_pro` in KiCad 9. The project contains the ECU schematic and
-its revised two-layer PCB for the Ford EEC-V housing. `ECU/ECU.pdf` previews
-the schematic; the PCB previews and assembly files are beside the project.
-Relative library paths include the shared Adjustometer module library.
+its two-layer PCB for the Ford EEC-V housing. Relative library paths include
+the shared Adjustometer module library. The current [parts list](ECU/ECU-bom.csv)
+and [placement table](ECU/ECU-assembly.csv) cover 127 schematic components.
+The board also carries six plated chassis contacts.
 
-The board carries 122 schematic parts and six chassis contacts. Review the
-[top](ECU/ECU-top.png), [bottom](ECU/ECU-bottom.png) and
-[angled view](ECU/ECU-3d.png), or use the [assembly drawing](ECU/ECU-assembly.pdf)
-and [copper layers](ECU/ECU-copper.pdf). The assembly PDF shows the top and bottom
-on separate pages. The PDFs retain a 1:1 scale when printed
-at actual size. `ECU-bom.csv` and `ECU-assembly.csv` beside the project list
-parts and positions. The previews have no solid models for J50, CAN,
-Adjustometer or R1; their outlines show the reserved space.
+The [schematic preview](ECU/ECU.pdf), [top view](ECU/ECU-top.png),
+[bottom view](ECU/ECU-bottom.png), [angled view](ECU/ECU-3d.png),
+[assembly drawing](ECU/ECU-assembly.pdf), [copper plots](ECU/ECU-copper.pdf)
+and local fabrication ZIP belong to earlier revisions.
+Use the current KiCad project for the revised hole positions, component
+placement and fabrication plots.
 
 The [mechanical baseline](baselines/README.md) preserves the layout accepted by
 the owner. The full PCB retains its outline, Ford connector, six chassis GND
@@ -29,23 +28,29 @@ symbols are net labels tied to J50. J42 is a separate two-pin GPIO header
 for the existing extension signals; it is not a VP37 connector.
 Pins 67 and 69 share `EECV_69`, Q20 drain and D25 anode 3. Both harness contacts
 must connect to the same VP37 coil terminal to share current. Pin 68 remains
-a separate output. The connector has 44 connected contacts and 60 NC contacts.
+a separate output. The connector has 43 connected contacts and 61 NC contacts.
 
-[ECU-mechanical-fit.pdf](ECU-mechanical-fit.pdf) provides a 1:1 fit check for the
-CAN modules and power resistor. Print at actual size. The electrical and thermal
-checks below still apply before fabrication and use.
+The [previous mechanical drawing](ECU-mechanical-fit.pdf) shows the CAN module
+and power resistor dimensions at 1:1. Plot the current PCB at actual size
+for a housing fit check with the revised U8 position and chassis holes.
 
 ## Assembly choices
 
 | Parts | Mounting |
 | --- | --- |
-| R2-R32, R50-R52, R55-R57 | 0805 SMD |
+| R2-R36, R50-R52, R55-R57 | 0805 SMD |
 | Non-polarized capacitors | 0805 SMD |
 | Polarized capacitors | Radial THT, 25 V; 1/10 µF: Ø5 mm, pitch 2 mm; 100 µF: Ø6.3 mm, pitch 2.5 mm; 2200 µF: Ø16 mm, pitch 7.5 mm |
 | U6 CD4051B | SOIC-16, 3.9 × 9.9 mm, 1.27 mm pitch |
 | U1/U2 TC4427 | DIP-8, 7.62 mm row spacing; non-inverting |
 | Q3, Q5-Q12 2N6037 | TO-126-3, vertical; pins 1=E, 2=C, 3=B |
 | U3 L7805 | TO-220-3, vertical |
+| D27 P6KE33CA | Bidirectional TVS, horizontal DO-15, 10.16 mm pitch, 1.20 mm finished holes |
+| D28 P6KE33CA | Bidirectional TVS, DO-15 THT, vertical; 2.54 mm pitch, 1.20 mm finished holes |
+| D32/D38 NUP2105L | Dual-line CAN TVS, SOT-23; D32 on the bottom, D38 on the top under U8 |
+| D19 BAT48RL | DO-35 THT, vertical, cathode up; 2.54 mm pitch, 0.80 mm finished holes |
+| D26 1N4003 | DO-41 THT, vertical, cathode up; 2.54 mm pitch, 1.10 mm finished holes |
+| U10 AT24C256 | SOIC-8, 3.9 × 4.9 mm, 1.27 mm pitch |
 | D37 1N4728A, 3.3 V | DO-41 THT, vertical, cathode up; 2.54 mm pitch, 1.10 mm finished holes |
 | D25 MBR20100CTG | One TO-220-3 package; units A/B share cathode pin 2 |
 | A1 MCU | Pico-compatible module on two 1×20 THT headers/sockets |
@@ -79,9 +84,29 @@ intentionally unused pins carry NC markers. `PWR_FLAG` identifies the external
 12 V source at harness pin 97 and the supply after D2 feeding L7805.
 
 Adjustometer uses I2C0 on GP0/SDA and GP1/SCL, with pull-ups on its module.
-PCF8574 uses I2C1 on GP2/SDA and GP3/SCL, with R31/R32 pull-ups to 3.3 V.
-The injector input connects to GP4. R14 is 470 Ω, matching the physical fuel
-level circuit. Firmware adaptation follows manufacture of the new PCB.
+The PCF8574 and EEPROM U10 share I2C1 on GP2/SDA and GP3/SCL.
+Each line has a 3.3 kΩ pull-up to 3.3 V (R31 and R32).
+R33 (10 Ω) feeds A1 ADC_VREF from U4. R34 (47 kΩ), R35 (10 kΩ) and C12
+(100 nF) condition J50 pin 39 for U6 input X6. R36 (10 kΩ) pulls the J50
+pin 41 input to ground. The injector input connects to GP4. R14 is 470 Ω,
+matching the physical fuel level circuit. Firmware adaptation follows manufacture of the new PCB.
+
+D27 and D28 protect the two harness inputs at J50 pins 35 and 21.
+The bidirectional CA part can be fitted in either orientation, irrespective of
+the K marking on the standard axial footprint. Its working standoff voltage is 28.2 V. The maximum
+clamping voltage is 45.7 V at 13.1 A for a 10/1000 µs surge. The previous SD05C-01F had a 5 V standoff.
+See the [P6KE33CA data sheet](https://www.st.com/resource/en/datasheet/p6ke33ca.pdf).
+
+Two NUP2105L parts protect the CAN pairs. Each clamps both lines of one pair
+to GND next to the module's J3 header; the CAN lines run through the TVS pads
+on their way to J3. D32 serves U7 (J50 pins 100/96) from the bottom side. D38 serves U8
+(J50 pins 16/15) on the top side, under the module. The part is symmetric, so
+pins 1 and 2 may take either line. It has a 24 V working voltage, 26.2-32 V
+breakdown and at most 30 pF per line. In an 8/20 µs surge it clamps at 44 V
+or less at 8 A. See the
+[NUP2105L data sheet](https://www.onsemi.com/pdf/datasheet/nup2105l-d.pdf).
+Check the voltage reaching the input stages and the CAN waveforms on the assembled
+board.
 
 ## Checks before fabrication
 
@@ -168,9 +193,11 @@ Preserve electrical insulation between live TO-220 tabs and the grounded
 housing where required by the part pinout. Six chassis contacts expose GND
 copper on both PCB faces, nominally Ø9.75 mm around unchanged plated Ø4.75 mm
 holes. H3 is clipped by 0.405 mm at the left edge and 0.025 mm at the bottom;
-H4 is clipped by 0.025 mm at the bottom and H5 by 0.055 mm at the left edge.
-These flats retain 0.4 mm copper-to-edge clearance without moving the holes or
-changing the outline. The mask openings follow the contact shapes on both sides.
+H4 is clipped by 0.025 mm at the bottom. H5 retains its original 0.055 mm
+flat on the left of the contact. The two middle holes are now at
+(33.45, 105.59) mm for H5 and (153.47, 105.59) mm for H6 in KiCad board
+coordinates. Both moved inward by 5.00 mm. The mask openings follow the
+contact shapes on both sides.
 The accepted spring-clip mounting does not add individual TO-220 screw holes.
 
 ## Custom footprints
@@ -185,7 +212,9 @@ both physical parts before ordering a PCB. It includes a 20 mm scale.
 `MCP2515_TJA1050_Module_J3_40x27mm` represents the module above the ECU PCB,
 components facing up. Refit its 7-pin header and two-pin J3 underneath and use
 mating sockets on the ECU. Choose socket height to clear solder joints and any
-components below the module. The module's corner mounting holes are not drilled
+components below the module. Under U8 this includes D38, a SOT-23 beside J3;
+solder it before fitting the socket. A custom DRC rule allows its courtyard
+inside the module outline. The module's corner mounting holes are not drilled
 through the ECU; their positions have not been measured.
 
 Coordinates below are a top view, in mm, with VCC at (0, 0) and INT above it.

@@ -4327,7 +4327,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "100nF"
+		(property "Value" "4u7"
 			(at 67.1 63 0)
 			(effects
 				(font
@@ -4802,7 +4802,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "10k"
+		(property "Value" "1k5"
 			(at 130.556 72.898 0)
 			(effects
 				(font
@@ -5806,7 +5806,7 @@
 				(justify right)
 			)
 		)
-		(property "Value" "10k"
+		(property "Value" "1k5"
 			(at 120.904 72.644 0)
 			(effects
 				(font
