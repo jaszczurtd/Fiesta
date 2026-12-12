@@ -82,20 +82,16 @@
 #define ECU_SC_TESTS_KEEPALIVE_MS 3000U
 #endif
 
-/**
- * @brief Pause between two VP37 start-up calibration attempts [ms].
- * @note A repeat also waits until the engine has been still for the
- * calibration interlock (RPM_calibrationAllowed()).
- */
+/** @brief Pause between two VP37 start-up calibration attempts [ms]. */
 #define ECU_VP37_START_RETRY_MS 1000U
 /**
  * @brief Repeats of a VP37 start-up calibration that failed, or that a
- * sensor, the drive or a transient stopped, with the engine still.
+ * sensor, the drive, the stop valve readback or a transient stopped.
  * @note An attempt costs core 0 about 1.5 s; one whose sweep windows time out
  * up to about 12 s and three 80 % PWM sweeps, so the repeats are bounded;
  * after the last one the pump stays stopped until a forced calibration or the
- * next start. An attempt the engine-speed interlock interrupted is not counted:
- * it ends at once and the engine cannot start without the pump.
+ * next start. An attempt that ends with the ECU supply out of the calibration
+ * range is not counted; the next one waits for the supply.
  */
 #define ECU_VP37_START_RETRIES 2U
 
@@ -152,8 +148,11 @@
  * NON-TWEAKABLE PARAMETERS (compile-time only) - CONTINUED
  * ==========================================================================*/
 
-// minimum voltage amount - below this value no engine heater, or heated windows
-#define MINIMUM_VOLTS_AMOUNT 13.0
+// Supply window for the engine heater and heated windows [V]: a load starts
+// from HEATING_VOLTS_ON and keeps running down to HEATING_VOLTS_OFF, so the
+// drop it causes itself, or the ripple of the rail, does not cycle it.
+#define HEATING_VOLTS_ON 13.2
+#define HEATING_VOLTS_OFF 12.8
 
 // how long heated windows should heats? (in seconds)
 #define HEATED_WINDOWS_TIME 4
@@ -178,6 +177,16 @@
 
 // maximum RPM for engine
 #define RPM_MAX_EVER 5000
+
+/**
+ * @brief Consecutive accepted Hall periods above RPM_MAX_EVER that confirm an
+ * overspeed and stop the VP37 drive.
+ * @note A single glitch edge gives at most two short periods and a late Hall
+ * interrupt one more, so even both together stay below this count. At
+ * RPM_MAX_EVER the confirmation takes 1.5 ms, less than one VP37 control
+ * step.
+ */
+#define RPM_OVERSPEED_CONFIRM_PERIODS 4u
 
 #define COLD_RPM_VALUE 1000
 #define REGEN_RPM_VALUE 1100

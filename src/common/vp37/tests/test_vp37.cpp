@@ -7,6 +7,7 @@
 #include "vp37_testable.h"
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -93,6 +94,8 @@ void test_vp37_position_demand_reaches_calibrated_maximum(void) {
   pump->feedback.calibrationDone = true;
   pump->feedback.adjustMin = 100;
   pump->feedback.adjustMax = 9100;
+  pump->feedback.calibratedMin = pump->feedback.adjustMin;
+  pump->feedback.calibratedMax = pump->feedback.adjustMax;
   pump->demand.physicalLimitPercent = (float)VP37_PERCENT_MAX;
 
   VP37_setPositionDemandPercentage(pump, 100.0f);
@@ -106,6 +109,8 @@ void test_vp37_position_demand_clamps_negative_input(void) {
   pump->feedback.calibrationDone = true;
   pump->feedback.adjustMin = 200;
   pump->feedback.adjustMax = 9200;
+  pump->feedback.calibratedMin = pump->feedback.adjustMin;
+  pump->feedback.calibratedMax = pump->feedback.adjustMax;
   pump->demand.physicalLimitPercent = (float)VP37_PERCENT_MAX;
 
   VP37_setPositionDemandPercentage(pump, -10.0f);
@@ -302,8 +307,13 @@ void test_vp37_init_returns_ok_when_baseline_ready(void) {
   TEST_ASSERT_EQUAL_FLOAT(VP37_PID_TOP_KD, pump->pid.topKd);
   TEST_ASSERT_EQUAL_FLOAT((float)VP37_PHYSICAL_LIMIT_PERCENT,
                           pump->demand.physicalLimitPercent);
-  TEST_ASSERT_EQUAL_INT32(100, pump->feedback.adjustMin);
-  TEST_ASSERT_EQUAL_INT32(8200, pump->feedback.adjustMax);
+  // Measured on the sensor scale; control works on the stroke units.
+  TEST_ASSERT_EQUAL_INT32(100, pump->feedback.calibratedMin);
+  TEST_ASSERT_EQUAL_INT32(8200, pump->feedback.calibratedMax);
+  TEST_ASSERT_EQUAL_INT32(0, pump->feedback.adjustMin);
+  TEST_ASSERT_EQUAL_INT32(VP37_STROKE_UNITS, pump->feedback.adjustMax);
+  // The script ends on the top: the last reading converts to the full stroke.
+  TEST_ASSERT_EQUAL_INT32(VP37_STROKE_UNITS, pump->feedback.position);
   TEST_ASSERT_GREATER_OR_EQUAL_UINT32(2U * VP37_CALIBRATION_MIN_SETTLE_MS,
                                       hal_millis());
 #if VP37_TELEMETRY_ENABLED
@@ -449,7 +459,7 @@ void test_vp37_process_disables_after_adj_comm_cutoff_timeout(void) {
   vp37AdjustometerTransferBusy(true);
 
   hal_mock_set_millis(100);
-  VP37_process(pump); // The first failed frame starts the cutoff.
+  VP37_process(pump);
   hal_mock_set_millis(105);
   VP37_process(pump);
   hal_mock_set_millis(110);
@@ -457,9 +467,152 @@ void test_vp37_process_disables_after_adj_comm_cutoff_timeout(void) {
   TEST_ASSERT_TRUE(pump->vp37Initialized);
   TEST_ASSERT_EQUAL_UINT32(100, pump->feedback.commLostSince);
 
-  hal_mock_set_millis(100 + VP37_ADJ_COMM_CUTOFF_MS);
+  // The cutoff runs from the last frame at 95 ms: the step after this one
+  // would decide past it, so this one ends the drive.
+  hal_mock_set_millis(95U + VP37_ADJ_COMM_CUTOFF_MS);
   VP37_process(pump);
   TEST_ASSERT_FALSE(pump->vp37Initialized);
+  TEST_ASSERT_EQUAL_INT32(0, s_vp37Board.lastQuantityPwm);
+}
+
+void test_vp37_slow_failed_reads_end_the_drive_within_the_cutoff(void) {
+  VP37Pump *pump = vp37TestPump();
+  setupPumpForProcessTests(pump);
+  VP37_setPositionDemandPercentage(pump, 50.0f);
+  injectAdjRegisterData(4000, 144, 50, ADJ_STATUS_OK);
+  hal_mock_set_millis(95);
+  VP37_process(pump);
+  TEST_ASSERT_GREATER_THAN_INT32(0, s_vp37Board.lastQuantityPwm);
+  const uint32_t frameUs = pump->feedback.acceptedUs;
+
+  // Each failed read times out after 4.6 ms. The steps at 100 and 105 ms
+  // leave the next decision, at 109.6 and 114.6 ms, inside the cutoff; the
+  // next one after 110 ms would decide at 119.6 ms, so that step ends the
+  // drive.
+  vp37AdjustometerTransferBusy(true);
+  vp37AdjustometerTransferFailUs(4600U);
+  hal_mock_set_millis(100);
+  VP37_process(pump);
+  TEST_ASSERT_TRUE(pump->vp37Initialized);
+  hal_mock_set_millis(105);
+  VP37_process(pump);
+  TEST_ASSERT_TRUE(pump->vp37Initialized);
+  hal_mock_set_millis(110);
+  VP37_process(pump);
+  TEST_ASSERT_FALSE(pump->vp37Initialized);
+  TEST_ASSERT_EQUAL_INT32(0, s_vp37Board.lastQuantityPwm);
+  TEST_ASSERT_LESS_OR_EQUAL_UINT32(VP37_ADJ_COMM_CUTOFF_MS * 1000U,
+                                   hal_micros() - frameUs);
+}
+
+void test_vp37_fault_runs_continue_across_a_restart_of_the_pump(void) {
+  VP37Pump *pump = vp37TestPump();
+  setupPumpForProcessTests(pump);
+  VP37_setPositionDemandPercentage(pump, 50.0f);
+  // A broken fuel sensor, and an ECU reading above its range while the
+  // Adjustometer reads a healthy 13.5 V.
+  hal_mock_set_millis(1000);
+  injectAdjRegisterData(4000, 135, 40, ADJ_STATUS_FUEL_TEMP_BROKEN);
+  injectLocalSupplyVoltage(18.81f);
+  VP37_process(pump);
+  TEST_ASSERT_TRUE(pump->vp37Initialized);
+  TEST_ASSERT_EQUAL_UINT32(1000U, pump->feedback.fuelTempFaultSinceMs);
+  TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_LOCAL, pump->supply.faults);
+  TEST_ASSERT_EQUAL_UINT32(1000U, pump->supply.faultSinceMs[0]);
+
+  // A restart reads frames with the same fault and compares no supply.
+  VP37_stop(pump);
+  injectLocalSupplyVoltage(13.5f);
+  AdjustometerScript script = {};
+  appendAdjRegisterData(&script, 100, 135, 40, ADJ_STATUS_FUEL_TEMP_BROKEN);
+  appendAdjRegisterDataRepeated(&script, 10, 100, 135, 40,
+                                ADJ_STATUS_FUEL_TEMP_BROKEN);
+  appendAdjRegisterDataRepeated(&script, 10, 8200, 135, 40,
+                                ADJ_STATUS_FUEL_TEMP_BROKEN);
+  appendAdjRegisterData(&script, 8200, 135, 40, ADJ_STATUS_FUEL_TEMP_BROKEN);
+  injectAdjustometerScript(&script);
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK, VP37_init(pump));
+  TEST_ASSERT_GREATER_THAN_UINT32(1000U, hal_millis());
+  TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
+  VP37_setPositionDemandPercentage(pump, 50.0f);
+
+  // Both runs go on from before the restart.
+  hal_mock_set_millis(hal_millis() + 5U);
+  injectAdjRegisterData(4000, 135, 40, ADJ_STATUS_FUEL_TEMP_BROKEN);
+  injectLocalSupplyVoltage(18.81f);
+  VP37_process(pump);
+  TEST_ASSERT_TRUE(pump->vp37Initialized);
+  TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_LOCAL, pump->supply.faults);
+  TEST_ASSERT_EQUAL_UINT32(1000U, pump->feedback.fuelTempFaultSinceMs);
+  TEST_ASSERT_EQUAL_UINT32(1000U, pump->supply.faultSinceMs[0]);
+
+  // A clean step ends both; the next fault starts new runs.
+  hal_mock_set_millis(hal_millis() + 5U);
+  injectAdjRegisterData(4000, 135, 40, ADJ_STATUS_OK);
+  injectLocalSupplyVoltage(13.5f);
+  VP37_process(pump);
+  TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
+  const uint32_t againMs = hal_millis() + 5U;
+  hal_mock_set_millis(againMs);
+  injectAdjRegisterData(4000, 135, 40, ADJ_STATUS_FUEL_TEMP_BROKEN);
+  injectLocalSupplyVoltage(18.81f);
+  VP37_process(pump);
+  TEST_ASSERT_EQUAL_UINT32(againMs, pump->feedback.fuelTempFaultSinceMs);
+  TEST_ASSERT_EQUAL_UINT32(againMs, pump->supply.faultSinceMs[0]);
+}
+
+void test_vp37_stopped_pump_keeps_reading_and_publishing_the_adjustometer(
+    void) {
+  VP37Pump *pump = vp37TestPump();
+  setupPumpForProcessTests(pump);
+  hal_mock_set_millis(1000);
+  VP37_stop(pump);
+  // A frame rejected for control is still read and published, one per period,
+  // and the stopped pump drives nothing.
+  AdjustometerScript script = {};
+  appendAdjRegisterDataRepeated(&script, 2, 4000, 141, 37,
+                                ADJ_STATUS_BASELINE_PENDING);
+  injectAdjustometerScript(&script);
+  VP37_process(pump);
+  TEST_ASSERT_EQUAL_UINT32(1U, pump->feedback.readCount);
+  VP37Status status = {};
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_readStatus(pump, &status));
+  TEST_ASSERT_FALSE(status.initialized);
+  TEST_ASSERT_EQUAL_UINT32(1U, status.readCount);
+  TEST_ASSERT_TRUE(status.fuelTempValid);
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, 37.0f, status.fuelTempC);
+  TEST_ASSERT_FALSE(pump->vp37Initialized);
+  TEST_ASSERT_FALSE(s_vp37Board.stopValveOpen);
+  TEST_ASSERT_EQUAL_INT32(0, s_vp37Board.lastQuantityPwm);
+
+  hal_mock_set_millis(1000 + VP37_ADJ_MONITOR_PERIOD_MS - 1U);
+  VP37_process(pump);
+  TEST_ASSERT_EQUAL_UINT32(1U, pump->feedback.readCount);
+  hal_mock_set_millis(1000 + VP37_ADJ_MONITOR_PERIOD_MS);
+  VP37_process(pump);
+  TEST_ASSERT_EQUAL_UINT32(2U, pump->feedback.readCount);
+
+  // A refused transfer leaves no fuel temperature; the next period tries again.
+  vp37AdjustometerTransferBusy(true);
+  hal_mock_set_millis(1000 + (2U * VP37_ADJ_MONITOR_PERIOD_MS));
+  VP37_process(pump);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_readStatus(pump, &status));
+  TEST_ASSERT_FALSE(status.fuelTempValid);
+  vp37AdjustometerTransferBusy(false);
+  injectAdjRegisterData(4000, 141, 38, ADJ_STATUS_OK);
+  hal_mock_set_millis(1000 + (3U * VP37_ADJ_MONITOR_PERIOD_MS));
+  VP37_process(pump);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_readStatus(pump, &status));
+  TEST_ASSERT_EQUAL_UINT32(3U, status.readCount);
+  TEST_ASSERT_TRUE(status.fuelTempValid);
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, 38.0f, status.fuelTempC);
+
+  // A running pump reads in its step; the monitor leaves it alone.
+  pump->vp37Initialized = true;
+  hal_mock_set_millis(1000 + (4U * VP37_ADJ_MONITOR_PERIOD_MS));
+  VP37_monitorAdjustometer(pump);
+  TEST_ASSERT_EQUAL_UINT32(3U, pump->feedback.readCount);
+  VP37_monitorAdjustometer(NULL);
 }
 
 void test_vp37_init_without_board_services_leaves_the_pump_stopped(void) {
@@ -472,13 +625,13 @@ void test_vp37_init_without_board_services_leaves_the_pump_stopped(void) {
   // The hardware entry points stay safe on a pump without services.
   VP37_stop(pump);
   VP37_setInjectionTiming(pump, 50);
-  TEST_ASSERT_FALSE(VP37_isVP37Enabled(pump));
+  TEST_ASSERT_FALSE(VP37_isStopValveOpen(pump));
 }
 
 static void noQuantity(int32_t command) { (void)command; }
 static void noTiming(int32_t command) { (void)command; }
-static void noEnable(bool enabled) { (void)enabled; }
-static bool notEnabled(void) { return false; }
+static void noValve(bool open) { (void)open; }
+static bool valveClosed(void) { return false; }
 static hal_status_t noAdjustometer(uint8_t reg, uint8_t *data, size_t len) {
   (void)reg;
   (void)data;
@@ -492,12 +645,12 @@ void test_vp37_set_callbacks_checks_required_entries_and_fills_defaults(void) {
   VP37Callbacks table = {};
   table.writeQuantityPwm = noQuantity;
   table.writeTimingPwm = noTiming;
-  table.setDriveEnabled = noEnable;
+  table.setStopValveOpen = noValve;
   TEST_ASSERT_EQUAL_INT(HAL_EINVAL, VP37_setCallbacks(pump, &table));
   TEST_ASSERT_EQUAL_INT(HAL_EINVAL, VP37_setCallbacks(pump, NULL));
   TEST_ASSERT_EQUAL_INT(HAL_EINVAL, VP37_setCallbacks(NULL, &table));
 
-  table.driveEnabled = notEnabled;
+  table.stopValveOpen = valveClosed;
   TEST_ASSERT_EQUAL_INT(HAL_EINVAL, VP37_setCallbacks(pump, &table));
   table.adjustometerTransfer = noAdjustometer;
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setCallbacks(pump, &table));
@@ -767,6 +920,14 @@ void test_vp37_board_services_stay_fixed_after_init_and_stop(void) {
                    vp37ModuleCallbacks()->writeQuantityPwm);
 }
 
+// One code of the ECU supply divider: the readings the fixture injects come
+// back to within it [V].
+static constexpr float kAdcCodeVolts =
+    3.3f / 4096.0f *
+    ((float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_HIGH_OHMS +
+     (float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_LOW_OHMS) /
+    (float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_LOW_OHMS;
+
 // A localVolts of 0 leaves the ECU divider at the frame's voltage.
 static void runSupplyCycles(VP37Pump *pump, uint32_t &ms, uint32_t count,
                             int16_t position, uint8_t adjVoltageTenths,
@@ -784,15 +945,15 @@ static void runSupplyCycles(VP37Pump *pump, uint32_t &ms, uint32_t count,
 }
 
 void test_vp37_voltage_scale_ignores_quantized_adjustometer_ripple(void) {
-  // The Adjustometer's tenth-of-a-volt reading only sets the rest-learned
-  // scale; a toggling value must not reach the command while driving.
+  // The Adjustometer's tenth-of-a-volt reading feeds no calculation; a
+  // toggling value must not reach the command.
   VP37Pump *pump = vp37TestPump();
   setupPumpForProcessTests(pump);
   VP37_setPositionDemandPercentage(pump, 73.0f);
 
   injectAdjRegisterData(6670, 145, 49, ADJ_STATUS_OK);
   VP37_process(pump);
-  TEST_ASSERT_FLOAT_WITHIN(.001f, 14.5f, pump->supply.heldVolts);
+  TEST_ASSERT_FLOAT_WITHIN(kAdcCodeVolts, 14.5f, pump->supply.heldVolts);
 
   float minimum = pump->supply.heldVolts;
   float maximum = pump->supply.heldVolts;
@@ -823,7 +984,7 @@ void test_vp37_voltage_filter_rejects_local_snapshot_ripple(void) {
   injectAdjRegisterData(5869, 145U, 49U, ADJ_STATUS_OK);
   injectLocalSupplyVoltage(14.5f);
   VP37_process(pump);
-  TEST_ASSERT_FLOAT_WITHIN(.001f, 14.5f, pump->supply.heldVolts);
+  TEST_ASSERT_FLOAT_WITHIN(kAdcCodeVolts, 14.5f, pump->supply.heldVolts);
 
   float minimum = pump->supply.heldVolts;
   float maximum = pump->supply.heldVolts;
@@ -849,7 +1010,7 @@ void test_vp37_voltage_scale_follows_cranking_drop_and_recovery(void) {
 
   injectAdjRegisterData(4600, 150, 49, ADJ_STATUS_OK);
   VP37_process(pump);
-  TEST_ASSERT_FLOAT_WITHIN(.001f, 15.0f, pump->supply.heldVolts);
+  TEST_ASSERT_FLOAT_WITHIN(kAdcCodeVolts, 15.0f, pump->supply.heldVolts);
   TEST_ASSERT_FLOAT_WITHIN(.001f, .8f, pump->supply.correction);
   const int32_t pwmBeforeDrop = pump->output.finalPWM;
 
@@ -903,7 +1064,7 @@ void test_vp37_voltage_filter_settles_at_center_of_local_ripple(void) {
   injectAdjRegisterData(5869, 135U, 49U, ADJ_STATUS_OK);
   injectLocalSupplyVoltage(13.5f);
   VP37_process(pump);
-  TEST_ASSERT_FLOAT_WITHIN(.001f, 13.5f, pump->supply.heldVolts);
+  TEST_ASSERT_FLOAT_WITHIN(kAdcCodeVolts, 13.5f, pump->supply.heldVolts);
 
   for (uint32_t ms = 5U; ms <= 2200U; ms += 5U) {
     hal_mock_set_millis(ms);
@@ -915,10 +1076,11 @@ void test_vp37_voltage_filter_settles_at_center_of_local_ripple(void) {
   TEST_ASSERT_FLOAT_WITHIN(.03f, 14.5f, pump->supply.heldVolts);
 }
 
-void test_vp37_voltage_compensation_uses_fast_local_adc_and_fallback(void) {
-  // The input follows the local ADC at once; the held value follows it
-  // through the filter. An invalid local reading hands over to the
-  // Adjustometer value without a dead band in the way.
+void test_vp37_voltage_compensation_uses_only_the_ecu_supply_reading(void) {
+  // The input follows the ECU divider at once; the held value follows it
+  // through the filter. The Adjustometer reading never scales the command: a
+  // missing ECU reading takes the highest expected supply, and a valid
+  // Adjustometer reading only reports the fault.
   VP37Pump *pump = vp37TestPump();
   setupPumpForProcessTests(pump);
   VP37_setPositionDemandPercentage(pump, 50.0f);
@@ -930,36 +1092,35 @@ void test_vp37_voltage_compensation_uses_fast_local_adc_and_fallback(void) {
 
   uint32_t ms = 0U;
   runSupplyCycles(pump, ms, 1U, 4600, 141U, 8.0f);
-  TEST_ASSERT_FLOAT_WITHIN(.05f, 14.1f, pump->supply.lastVolts);
+  TEST_ASSERT_FLOAT_WITHIN(.05f, 14.1f, pump->feedback.supplyVolts);
   TEST_ASSERT_FLOAT_WITHIN(.15f, 8.0f, pump->supply.inputVolts);
   TEST_ASSERT_LESS_THAN_FLOAT(15.0f, pump->supply.heldVolts);
   runSupplyCycles(pump, ms, 49U, 4600, 141U, 8.0f);
   TEST_ASSERT_FLOAT_WITHIN(.15f, 8.0f, pump->supply.heldVolts);
+
+  // Without its own flag the Adjustometer reading counts against nothing,
+  // however far it lies from an ECU reading in normal operation.
+  runSupplyCycles(pump, ms, 1U, 4600, 141U, 12.0f);
+  TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
 
   runSupplyCycles(pump, ms, 1U, 4600, 141U, 15.0f);
   TEST_ASSERT_FLOAT_WITHIN(.15f, 15.0f, pump->supply.inputVolts);
   runSupplyCycles(pump, ms, 49U, 4600, 141U, 15.0f);
   TEST_ASSERT_FLOAT_WITHIN(.15f, 15.0f, pump->supply.heldVolts);
 
-  runSupplyCycles(pump, ms, 1U, 4600, 120U, 0.0f);
-  injectLocalSupplyVoltage(0.0f);
-  ms += 5U;
-  hal_mock_set_millis(ms);
-  injectAdjRegisterData(4600, 120U, 49U, ADJ_STATUS_OK);
-  injectLocalSupplyVoltage(0.0f);
-  VP37_process(pump);
-  TEST_ASSERT_FALSE(pump->supply.localReady);
-  TEST_ASSERT_FLOAT_WITHIN(.05f, 12.0f, pump->supply.inputVolts);
-  // The Adjustometer sees a valid rail, so the missing ECU reading is wrong.
-  TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_LOCAL, pump->supply.faults);
   for (uint32_t i = 0U; i < 50U; i++) {
     ms += 5U;
     hal_mock_set_millis(ms);
     injectAdjRegisterData(4600, 120U, 49U, ADJ_STATUS_OK);
     injectLocalSupplyVoltage(0.0f);
     VP37_process(pump);
+    TEST_ASSERT_FLOAT_WITHIN(.001f, VP37_MAX_EXPECTED_SUPPLY_VOLTAGE,
+                             pump->supply.inputVolts);
+    // The Adjustometer sees a valid rail, so the missing ECU reading is wrong.
+    TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_LOCAL, pump->supply.faults);
   }
-  TEST_ASSERT_FLOAT_WITHIN(.05f, 12.0f, pump->supply.heldVolts);
+  TEST_ASSERT_FLOAT_WITHIN(.05f, VP37_MAX_EXPECTED_SUPPLY_VOLTAGE,
+                           pump->supply.heldVolts);
 }
 
 void test_vp37_cycle_voltage_selection_rejects_stale_invalid_and_rest_samples(
@@ -971,8 +1132,6 @@ void test_vp37_cycle_voltage_selection_rejects_stale_invalid_and_rest_samples(
   pump->supply.cycleValid = true;
   pump->supply.cycleVolts = 14.2f;
   pump->supply.cycleUs = 0U;
-  pump->supply.localReady = true;
-  pump->supply.localScale = 1.0f;
   VP37_setPositionDemandPercentage(pump, 50);
   const uint32_t times[] = {0U, 15000U, 20000U};
   for (uint32_t now : times) {
@@ -980,8 +1139,7 @@ void test_vp37_cycle_voltage_selection_rejects_stale_invalid_and_rest_samples(
     injectAdjRegisterData(4500, 147, 49, ADJ_STATUS_OK);
     VP37_process(pump);
     TEST_ASSERT_EQUAL(now < 20000U, pump->supply.cycleUsed);
-    // The raw local fixture includes RP2040 ADC compensation; scale is 1.
-    TEST_ASSERT_FLOAT_WITHIN(.02f, now < 20000U ? 14.2f : 14.8055f,
+    TEST_ASSERT_FLOAT_WITHIN(.02f, now < 20000U ? 14.2f : 14.7f,
                              pump->supply.inputVolts);
   }
   pump->supply.cycleUs = 105000U;
@@ -1016,8 +1174,9 @@ void test_vp37_voltage_compensation_uses_safe_dual_fault_fallback(void) {
   VP37_process(pump);
   TEST_ASSERT_FLOAT_WITHIN(.001f, 1.5f, pump->supply.correction);
 
-  // Both sources invalid: the input jumps to the highest expected supply at
-  // once, and the scale settles there so the fallback cannot raise the drive.
+  // No ECU reading and a flagged Adjustometer: the input jumps to the highest
+  // expected supply at once, and the scale settles there so it cannot raise
+  // the drive.
   uint32_t ms = 0U;
   for (uint32_t i = 0U; i < 60U; i++) {
     ms += 5U;
@@ -1025,7 +1184,6 @@ void test_vp37_voltage_compensation_uses_safe_dual_fault_fallback(void) {
     injectAdjRegisterData(4600, 80U, 49U, ADJ_STATUS_VOLTAGE_BAD);
     injectLocalSupplyVoltage(0.0f);
     VP37_process(pump);
-    TEST_ASSERT_FALSE(pump->supply.localReady);
     TEST_ASSERT_FLOAT_WITHIN(.001f, VP37_MAX_EXPECTED_SUPPLY_VOLTAGE,
                              pump->supply.inputVolts);
     TEST_ASSERT_TRUE(pump->supply.correction <= 1.5f);
@@ -1047,16 +1205,16 @@ void test_vp37_over_range_supply_keeps_reducing_the_command(void) {
   // Above 17 V the Adjustometer flags its reading bad and the local divider
   // saturates near 18.8 V. The saturated reading is a lower bound of the
   // rail, so it must keep scaling the command down instead of the lower
-  // dual-fault value, which would raise the drive. The Adjustometer reads
-  // 18.5 V, above its range, so the step reports the rail itself as too high.
+  // highest expected supply, which would raise the drive. The Adjustometer
+  // reads 18.5 V, above its range, so the step reports the rail itself as too
+  // high.
   VP37Pump *pump = vp37TestPump();
   setupPumpForProcessTests(pump);
   VP37_setPositionDemandPercentage(pump, 50.0f);
 
   injectAdjRegisterData(4600, 145U, 49U, ADJ_STATUS_OK);
   VP37_process(pump);
-  TEST_ASSERT_FLOAT_WITHIN(.001f, 14.5f, pump->supply.heldVolts);
-  const float scale = pump->supply.localScale;
+  TEST_ASSERT_FLOAT_WITHIN(kAdcCodeVolts, 14.5f, pump->supply.heldVolts);
 
   uint32_t ms = 0U;
   for (uint32_t i = 0U; i < 80U; i++) {
@@ -1065,11 +1223,9 @@ void test_vp37_over_range_supply_keeps_reducing_the_command(void) {
     injectAdjRegisterData(4600, 185U, 49U, ADJ_STATUS_VOLTAGE_BAD);
     VP37_process(pump);
     TEST_ASSERT_TRUE(pump->supply.overRange);
-    TEST_ASSERT_TRUE(pump->supply.localReady);
     // The mock ADC reads the injected 18.5 V through the RP2040 compensation.
-    TEST_ASSERT_FLOAT_WITHIN(.05f, pump->supply.localVolts * scale,
+    TEST_ASSERT_FLOAT_WITHIN(.001f, pump->supply.localVolts,
                              pump->supply.inputVolts);
-    TEST_ASSERT_FLOAT_WITHIN(.001f, scale, pump->supply.localScale);
     TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_OVERVOLTAGE, pump->supply.faults);
     TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_OVERVOLTAGE,
                             publishedSupplyFaults(pump));
@@ -1088,21 +1244,19 @@ void test_vp37_over_range_supply_keeps_reducing_the_command(void) {
 
 void test_vp37_overvoltage_needs_the_adjustometer_above_its_range(void) {
   // The Adjustometer reads the rail behind the diode that feeds its board,
-  // 0.7 V below the ECU divider at rest (bench 2026-12-07: 14.6 V against
-  // 15.3 V at GP28). On a healthy 16.3 V rail the ECU reading stays inside its
-  // range while the Adjustometer, at 15.6 V, already flags its reading: no
+  // 0.3 V below the ECU divider (bench 2026-12-08: 14.4 V at the D2 anode,
+  // 14.1 V behind it). On a healthy 16.3 V rail the ECU reading stays inside
+  // its range while the Adjustometer, at 16.0 V, already flags its reading: no
   // fault. Above 17 V a reading above the Adjustometer's range confirms the
   // rail is too high; a reading below that range confirms nothing.
   VP37Pump *pump = vp37TestPump();
   setupPumpForProcessTests(pump);
   VP37_setPositionDemandPercentage(pump, 50.0f);
   uint32_t ms = 0U;
-  runSupplyCycles(pump, ms, 40U, 4600, 146U, 15.3f);
+  runSupplyCycles(pump, ms, 40U, 4600, 141U, 14.4f);
   TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
-  const float scale = pump->supply.localScale;
-  TEST_ASSERT_FLOAT_WITHIN(.02f, 14.6f / 15.3f, scale);
 
-  runSupplyCycles(pump, ms, 40U, 4600, 156U, 16.3f, ADJ_STATUS_VOLTAGE_BAD);
+  runSupplyCycles(pump, ms, 40U, 4600, 160U, 16.3f, ADJ_STATUS_VOLTAGE_BAD);
   TEST_ASSERT_FALSE(pump->supply.overRange);
   TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
   TEST_ASSERT_EQUAL_UINT8(0U, publishedSupplyFaults(pump));
@@ -1111,30 +1265,28 @@ void test_vp37_overvoltage_needs_the_adjustometer_above_its_range(void) {
   TEST_ASSERT_TRUE(pump->supply.overRange);
   TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
   TEST_ASSERT_EQUAL_UINT8(0U, publishedSupplyFaults(pump));
-  TEST_ASSERT_FLOAT_WITHIN(.001f, scale, pump->supply.localScale);
-  TEST_ASSERT_FLOAT_WITHIN(.05f, pump->supply.localVolts * scale,
+  TEST_ASSERT_FLOAT_WITHIN(.001f, pump->supply.localVolts,
                            pump->supply.inputVolts);
 
-  runSupplyCycles(pump, ms, 1U, 4600, 167U, 17.4f, ADJ_STATUS_VOLTAGE_BAD);
+  runSupplyCycles(pump, ms, 1U, 4600, 171U, 17.4f, ADJ_STATUS_VOLTAGE_BAD);
   TEST_ASSERT_TRUE(pump->supply.overRange);
   TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_OVERVOLTAGE, pump->supply.faults);
   TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_OVERVOLTAGE,
                           publishedSupplyFaults(pump));
 }
 
-void test_vp37_ecu_supply_outside_its_range_hands_over_to_the_adjustometer(
-    void) {
+void test_vp37_ecu_supply_outside_its_range_reports_without_a_handover(void) {
   // Bench 2026-12-06: a damaged U6 held GP28 at full scale, 18.81 V, while
   // the rail and the Adjustometer read 13.5 V. Against a valid Adjustometer
-  // reading the ECU reading outside 5-17 V is the wrong one: the Adjustometer
-  // scales the command and the step reports it, with the scale kept.
+  // reading the step reports the ECU reading outside 5-17 V, but the ECU
+  // reading keeps scaling the command: a saturated reading can only reduce
+  // the drive, and a missing one takes the highest expected supply.
   VP37Pump *pump = vp37TestPump();
   setupPumpForProcessTests(pump);
   VP37_setPositionDemandPercentage(pump, 50.0f);
   uint32_t ms = 0U;
   runSupplyCycles(pump, ms, 40U, 4600, 135U, 13.5f);
   TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
-  const float scale = pump->supply.localScale;
 
   for (uint32_t i = 0U; i < 80U; i++) {
     runSupplyCycles(pump, ms, 1U, 4600, 135U, 18.81f);
@@ -1142,32 +1294,29 @@ void test_vp37_ecu_supply_outside_its_range_hands_over_to_the_adjustometer(
     TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_LOCAL, pump->supply.faults);
     TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_LOCAL,
                             publishedSupplyFaults(pump));
-    TEST_ASSERT_FLOAT_WITHIN(.001f, 13.5f, pump->supply.inputVolts);
-    TEST_ASSERT_TRUE(pump->supply.localReady);
-    TEST_ASSERT_FLOAT_WITHIN(.001f, scale, pump->supply.localScale);
+    TEST_ASSERT_FLOAT_WITHIN(.001f, pump->supply.localVolts,
+                             pump->supply.inputVolts);
   }
-  TEST_ASSERT_FLOAT_WITHIN(.01f, 13.5f, pump->supply.heldVolts);
-  TEST_ASSERT_FLOAT_WITHIN(.001f, VP37_NOMINAL_VOLTAGE / 13.5f,
+  TEST_ASSERT_GREATER_THAN_FLOAT(18.5f, pump->supply.heldVolts);
+  TEST_ASSERT_FLOAT_WITHIN(.001f, VP37_NOMINAL_VOLTAGE / pump->supply.heldVolts,
                            pump->supply.correction);
 
-  // A missing ECU reading hands over the same way.
   runSupplyCycles(pump, ms, 1U, 4600, 135U, 1.0f);
   TEST_ASSERT_FALSE(pump->supply.overRange);
-  TEST_ASSERT_FALSE(pump->supply.localReady);
   TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_LOCAL, pump->supply.faults);
-  TEST_ASSERT_FLOAT_WITHIN(.001f, 13.5f, pump->supply.inputVolts);
+  TEST_ASSERT_FLOAT_WITHIN(.001f, VP37_MAX_EXPECTED_SUPPLY_VOLTAGE,
+                           pump->supply.inputVolts);
 
-  // Back inside its range the ECU reading scales the command again.
-  runSupplyCycles(pump, ms, 40U, 4600, 135U, 13.5f);
+  // Back inside its range the ECU reading clears the fault.
+  runSupplyCycles(pump, ms, 80U, 4600, 135U, 13.5f);
   TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
   TEST_ASSERT_EQUAL_UINT8(0U, publishedSupplyFaults(pump));
   TEST_ASSERT_FLOAT_WITHIN(.05f, 13.5f, pump->supply.heldVolts);
 }
 
-void test_vp37_out_of_range_period_mean_hands_over_without_a_prediction(void) {
-  // The period mean scales the command through the voltage prediction. Once
-  // the Adjustometer contradicts it, the slow reading takes over on the
-  // filtered path, so no slope from the wrong means leads the command.
+void test_vp37_out_of_range_period_mean_keeps_scaling_the_command(void) {
+  // An out-of-range period mean is reported against a valid Adjustometer
+  // reading, and it still scales the command: the drive path keeps using it.
   VP37Pump *pump = vp37TestPump();
   setupPumpForProcessTests(pump);
   pump->thermal.observationEnabled = true;
@@ -1175,14 +1324,11 @@ void test_vp37_out_of_range_period_mean_hands_over_without_a_prediction(void) {
   pump->supply.cycleValid = true;
   pump->supply.cycleVolts = 13.5f;
   pump->supply.cycleUs = 0U;
-  pump->supply.localReady = true;
-  pump->supply.localScale = 1.0f;
   VP37_setPositionDemandPercentage(pump, 50);
   hal_mock_set_micros(0U);
   injectAdjRegisterData(4500, 135U, 49U, ADJ_STATUS_OK);
   VP37_process(pump);
   TEST_ASSERT_TRUE(pump->supply.cycleUsed);
-  TEST_ASSERT_TRUE(pump->supply.predictionReady);
   TEST_ASSERT_EQUAL_UINT8(0U, pump->supply.faults);
 
   pump->supply.cycleVolts = 17.5f;
@@ -1191,19 +1337,19 @@ void test_vp37_out_of_range_period_mean_hands_over_without_a_prediction(void) {
   injectAdjRegisterData(4500, 135U, 49U, ADJ_STATUS_OK);
   VP37_process(pump);
   TEST_ASSERT_EQUAL_UINT8(VP37_SUPPLY_FAULT_LOCAL, pump->supply.faults);
-  TEST_ASSERT_FALSE(pump->supply.cycleUsed);
-  TEST_ASSERT_FALSE(pump->supply.predictionReady);
-  TEST_ASSERT_FLOAT_WITHIN(.001f, 0.0f, pump->supply.predictionVolts);
-  TEST_ASSERT_FLOAT_WITHIN(.001f, 13.5f, pump->supply.inputVolts);
+  TEST_ASSERT_TRUE(pump->supply.cycleUsed);
+  TEST_ASSERT_TRUE(pump->supply.overRange);
+  TEST_ASSERT_FLOAT_WITHIN(.001f, 17.5f, pump->supply.inputVolts);
+  TEST_ASSERT_GREATER_OR_EQUAL_FLOAT(17.5f, pump->supply.heldVolts);
 }
 
 void test_vp37_adjustometer_voltage_flag_counts_against_a_clear_ecu_reading(
     void) {
   // The Adjustometer flags its reading outside 8-15 V, while a healthy
   // alternator charging a weak battery holds the rail above 15 V: the flag
-  // alone is no fault. The flagged reading is wrong when the ECU reading, with
-  // the learned scale, lies in normal operation (8 V up to the highest
-  // expected supply) and farther than the margin from it. Outside normal
+  // alone is no fault. The flagged reading is wrong when the ECU reading lies
+  // in normal operation (8 V up to the highest expected supply) and farther
+  // than the margin from it. Outside normal
   // operation, cranking included, nothing is attributed.
   VP37Pump *pump = vp37TestPump();
   setupPumpForProcessTests(pump);
@@ -1216,20 +1362,20 @@ void test_vp37_adjustometer_voltage_flag_counts_against_a_clear_ecu_reading(
   const float aboveVolts = (float)aboveRange * 0.1f;
 
   const struct {
-    uint8_t adjTenths;
     float localVolts;
+    uint8_t adjTenths;
     bool fault;
   } cases[] = {
-      {0U, 13.5f, true},    // the reading lost on a healthy rail
-      {255U, 13.5f, true},  // the reading stuck at full scale
-      {0U, 15.5f, true},    // lost while a weak battery is charged
-      {155U, 15.5f, false}, // both see that charge above 15 V
-      {75U, 7.5f, false},   // cranking: both see the rail below the range
-      {0U, 7.5f, false},    // below normal operation nothing is attributed
-      {255U, VP37_MAX_EXPECTED_SUPPLY_VOLTAGE + 0.2f, false}, // nor above it
-      {79U, 8.2f, false}, // just inside the bottom end, within the margin
-      {aboveRange, aboveVolts - margin + 0.1f, false}, // inside the margin
-      {aboveRange, aboveVolts - margin - 0.1f, true},  // just outside it
+      {13.5f, 0U, true},    // the reading lost on a healthy rail
+      {13.5f, 255U, true},  // the reading stuck at full scale
+      {15.5f, 0U, true},    // lost while a weak battery is charged
+      {15.5f, 155U, false}, // both see that charge above 15 V
+      {7.5f, 75U, false},   // cranking: both see the rail below the range
+      {7.5f, 0U, false},    // below normal operation nothing is attributed
+      {VP37_MAX_EXPECTED_SUPPLY_VOLTAGE + 0.2f, 255U, false}, // nor above it
+      {8.2f, 79U, false}, // just inside the bottom end, within the margin
+      {aboveVolts - margin + 0.1f, aboveRange, false}, // inside the margin
+      {aboveVolts - margin - 0.1f, aboveRange, true},  // just outside it
   };
   for (const auto &c : cases) {
     runSupplyCycles(pump, ms, 1U, 4600, c.adjTenths, c.localVolts,
@@ -1253,7 +1399,7 @@ void test_vp37_voltage_scale_follows_gradual_supply_changes_closely(void) {
   uint32_t ms = 0U;
   injectAdjRegisterData(4600, 150U, 49U, ADJ_STATUS_OK);
   VP37_process(pump);
-  TEST_ASSERT_FLOAT_WITHIN(.001f, 15.0f, pump->supply.heldVolts);
+  TEST_ASSERT_FLOAT_WITHIN(kAdcCodeVolts, 15.0f, pump->supply.heldVolts);
 
   for (uint8_t voltage = 149U; voltage >= 80U; --voltage) {
     runSupplyCycles(pump, ms, 10U, 4600, voltage, 0.0f);
@@ -1361,8 +1507,6 @@ static void setupSupplyScan(VP37Pump *pump, uint32_t startUs) {
   pump->thermal.observationEnabled = true;
   pump->thermal.temperatureCompensationWeight = 0.0f;
   pump->supply.cycleEnabled = true;
-  pump->supply.localScale = 1.0f;
-  pump->supply.localReady = true;
   VP37_setVP37PID(pump, 0.0f, 0.0f, 0.0f, false);
   hal_mock_set_micros(startUs);
   TEST_ASSERT_EQUAL(HAL_OK, VP37_setPositionDemandPercentage(pump, 50.0f));
@@ -1749,7 +1893,7 @@ void test_vp37_scanned_supply_ramp_handles_microsecond_wrap(void) {
   runSupplyScanProfile({UINT32_MAX - 300000U, false, false, false});
 }
 
-void test_vp37_scanned_supply_expires_and_recovers_without_recalibration(void) {
+void test_vp37_scanned_supply_expires_and_recovers(void) {
   VP37Pump *pump = vp37TestPump();
   const SupplyScanFixture fixture = {100000U, false, true, false};
   setupSupplyScan(pump, fixture.startUs);
@@ -1769,7 +1913,6 @@ void test_vp37_scanned_supply_expires_and_recovers_without_recalibration(void) {
     if (us < 100000U) {
       continue;
     }
-    TEST_ASSERT_EQUAL_FLOAT(1.0f, pump->supply.localScale);
     if ((us >= 145000U) && (us < 180000U)) {
       TEST_ASSERT_FALSE(pump->supply.cycleUsed);
     } else if ((us <= 120000U) || (us >= 200000U)) {
@@ -1777,51 +1920,6 @@ void test_vp37_scanned_supply_expires_and_recovers_without_recalibration(void) {
     }
   }
   TEST_ASSERT_FLOAT_WITHIN(.03f, 14.0f, pump->supply.heldVolts);
-}
-
-void test_vp37_supply_scale_learns_on_the_scan_mean_not_the_snapshot(void) {
-  // A snapshot taken at one moment of the step carries the board noise of
-  // that moment; the period mean of the scan does not. The rest-learned
-  // scale must follow the mean, or code timing alone moves the command.
-  VP37Pump *pump = vp37TestPump();
-  const SupplyScanFixture fixture = {100000U, false, false, false, true};
-  setupSupplyScan(pump, fixture.startUs);
-  VP37_setPositionDemandPercentage(pump, 0);
-  pump->demand.desiredPosition = (float)pump->feedback.adjustMin;
-  pump->demand.desired = pump->feedback.adjustMin;
-  const uint32_t blockUs =
-      VP37_CURRENT_SCAN_BLOCK_FRAMES * VP37_CURRENT_SCAN_FRAME_NS / 1000U;
-  uint32_t nextBlockUs = blockUs;
-  uint32_t us = 0U;
-  for (; us <= 3000000U; us += 5000U) {
-    while (nextBlockUs <= us) {
-      completeSupplyScan(fixture, nextBlockUs);
-      nextBlockUs += blockUs;
-    }
-    hal_mock_set_micros(fixture.startUs + us);
-    injectAdjRegisterData(100, 120U, 49U, ADJ_STATUS_OK);
-    injectLocalSupplyVoltage(12.6f);
-    VP37_process(pump);
-  }
-  TEST_ASSERT_TRUE(pump->demand.atRest);
-  TEST_ASSERT_TRUE(pump->scan.running);
-  // The drive path keeps no supply copy at rest; the scan result does.
-  TEST_ASSERT_FALSE(pump->supply.cycleUsed);
-  TEST_ASSERT_TRUE(pump->scan.cycleResult.supplyLatestValid);
-  // The rail is 12 V in the scan and at the Adjustometer: the scale stays 1,
-  // not 12.0 / 12.6 = 0.952.
-  TEST_ASSERT_FLOAT_WITHIN(.005f, 1.0f, pump->supply.localScale);
-  // A running scan whose mean goes stale pauses learning; the snapshot does
-  // not take over.
-  const float learned = pump->supply.localScale;
-  for (const uint32_t end = us + 1000000U; us <= end; us += 5000U) {
-    hal_mock_set_micros(fixture.startUs + us);
-    injectAdjRegisterData(100, 120U, 49U, ADJ_STATUS_OK);
-    injectLocalSupplyVoltage(12.6f);
-    VP37_process(pump);
-  }
-  TEST_ASSERT_TRUE(pump->scan.running);
-  TEST_ASSERT_FLOAT_WITHIN(.0001f, learned, pump->supply.localScale);
 }
 
 void test_vp37_shunt_zero_learns_only_while_the_actuator_is_released(void) {
@@ -1997,8 +2095,6 @@ static void setupPredictionPump(VP37Pump *pump) {
   pump->thermal.observationEnabled = true;
   pump->supply.cycleEnabled = true;
   pump->supply.cycleValid = true;
-  pump->supply.localReady = true;
-  pump->supply.localScale = 1.0f;
   VP37_setPositionDemandPercentage(pump, 50.0f);
 }
 
@@ -2530,7 +2626,7 @@ void test_vp37_bench_cap_and_stop(void) {
   TEST_ASSERT_FLOAT_WITHIN(.01f, 25.0f, pump->pid.terms.integral);
   VP37_stop(pump);
   TEST_ASSERT_FALSE(pump->vp37Initialized);
-  TEST_ASSERT_FALSE(VP37_isVP37Enabled(pump));
+  TEST_ASSERT_FALSE(VP37_isStopValveOpen(pump));
   hal_mock_set_millis(3010);
   VP37_process(pump);
   TEST_ASSERT_EQUAL_INT32(0, pump->output.finalPWM);
@@ -2766,6 +2862,8 @@ void test_vp37_feedforward_is_nonlinear_and_calibration_independent(void) {
   for (unsigned range = 0; range < 2U; ++range) {
     pump->feedback.adjustMin = range == 0U ? 100 : 400;
     pump->feedback.adjustMax = range == 0U ? 9100 : 7400;
+    pump->feedback.calibratedMin = pump->feedback.adjustMin;
+    pump->feedback.calibratedMax = pump->feedback.adjustMax;
     for (size_t i = 0; i < COUNTOF(demand); ++i) {
       pump->demand.desiredValid = false;
       VP37_setPositionDemandPercentage(pump, demand[i]);
@@ -3581,6 +3679,8 @@ void test_upper_reference_increase_keeps_positive_incremental_drive(void) {
   setupPumpForProcessTests(pump);
   pump->feedback.adjustMin = 0;
   pump->feedback.adjustMax = 10000;
+  pump->feedback.calibratedMin = pump->feedback.adjustMin;
+  pump->feedback.calibratedMax = pump->feedback.adjustMax;
   pump->feedforward.riseBlend = 0.0f;
   pump->feedforward.fallBlend = 0.0f;
   float previous = -INFINITY;
@@ -3640,6 +3740,8 @@ void test_vp37_motion_taper_preserves_lower_drive_holding_and_descent(void) {
   for (size_t c = 0U; c < COUNTOF(calibrations); ++c) {
     pump->feedback.adjustMin = calibrations[c][0];
     pump->feedback.adjustMax = calibrations[c][1];
+    pump->feedback.calibratedMin = pump->feedback.adjustMin;
+    pump->feedback.calibratedMax = pump->feedback.adjustMax;
     for (size_t i = 0U; i < COUNTOF(demands); ++i) {
       const int32_t position = pump->feedback.adjustMin +
                                (int32_t)((float)(pump->feedback.adjustMax -
@@ -3739,7 +3841,7 @@ void test_vp37_first_demand_after_init_ramps_from_the_bottom(void) {
   // The first step is measured far from its target, so the target sits on the
   // full travel whatever the default limit; the limit has its own tests.
   pump->demand.physicalLimitPercent = (float)VP37_PERCENT_MAX;
-  const float travel = 8100.0f;
+  const float travel = (float)VP37_STROKE_UNITS;
   const float standingStep =
       travel * VP37_STATIONARY_SLEW_PERCENT_PER_SECOND * .01f * .005f;
   // A pedal already pressed at start: the first demand is a lone step from
@@ -3749,8 +3851,7 @@ void test_vp37_first_demand_after_init_ramps_from_the_bottom(void) {
   injectAdjRegisterData(100, 132, 40, ADJ_STATUS_OK);
   VP37_process(pump);
   TEST_ASSERT_FALSE(pump->demand.targetMoving);
-  TEST_ASSERT_FLOAT_WITHIN(1.0f, 100.0f + standingStep,
-                           pump->demand.desiredPosition);
+  TEST_ASSERT_FLOAT_WITHIN(1.0f, standingStep, pump->demand.desiredPosition);
   TEST_ASSERT_INT32_WITHIN(1, (int32_t)standingStep, pump->pid.error);
   TEST_ASSERT_TRUE(pump->demand.desired < pump->demand.target);
   TEST_ASSERT_FLOAT_WITHIN(1.0f,
@@ -5134,6 +5235,381 @@ void test_vp37_map_trim_absorbs_the_settled_integral_without_a_bump(void) {
   TEST_ASSERT_EQUAL_FLOAT(0.0f, pump->feedforward.mapTrimApplied);
 }
 
+void test_vp37_release_trim_carries_a_settled_hold_into_the_next_start(void) {
+  VP37Pump *pump = vp37TestPump();
+  setupPumpForProcessTests(pump);
+  pump->pid.integralDeadbandTopHz = 0.0f;
+  uint32_t ms = 0U;
+  VP37_setPositionDemandPercentage(pump, 50);
+  const int32_t target = pump->demand.target;
+  // Build an integral 60 Hz short, then sit on the target: the hold freezes
+  // it, and the settled hold records it for the release.
+  holdAt(pump, ms, 400U, (int16_t)(target - 60));
+  holdAt(pump, ms, 260U, (int16_t)target);
+  TEST_ASSERT_EQUAL_INT32(target, pump->demand.desired);
+  const float integral = pump->pid.terms.integral;
+  TEST_ASSERT_GREATER_THAN_FLOAT(5.0f, integral);
+  TEST_ASSERT_TRUE(pump->feedforward.releaseTrimHoldValid);
+  TEST_ASSERT_FLOAT_WITHIN(.001f, integral,
+                           pump->feedforward.releaseTrimHoldPwm);
+  // The drive keeps its command: nothing moves into the trim while it runs.
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, pump->feedforward.releaseTrimApplied);
+  TEST_ASSERT_EQUAL_UINT32(0U, pump->feedforward.releaseTrimCommits);
+
+  // The release, drive off and integral cleared, commits part of the hold.
+  VP37_setPositionDemandPercentage(pump, 0);
+  holdAt(pump, ms, 1200U, 120);
+  TEST_ASSERT_TRUE(pump->demand.atRest);
+  TEST_ASSERT_EQUAL_UINT32(1U, pump->feedforward.releaseTrimCommits);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHoldValid);
+  TEST_ASSERT_FLOAT_WITHIN(.001f, 0.0f, pump->pid.terms.integral);
+  TEST_ASSERT_EQUAL_INT32(0, pump->output.finalPWM);
+
+  // The next start reaches the same demand with that part already in its
+  // feedforward, before the integral has built anything.
+  VP37_setPositionDemandPercentage(pump, 50);
+  holdAt(pump, ms, 122U, (int16_t)(target - 60));
+  TEST_ASSERT_EQUAL_INT32(target, pump->demand.desired);
+  const float applied = pump->feedforward.releaseTrimApplied;
+  TEST_ASSERT_FLOAT_WITHIN(.05f, VP37_RELEASE_TRIM_LEARN_RATE * integral,
+                           applied);
+  // The trim reaches the command through the feedforward.
+  const float withTrim = VP37_feedForward(pump, target);
+  float saved[VP37_MAP_TRIM_KNOTS];
+  memcpy(saved, pump->feedforward.releaseTrim, sizeof(saved));
+  memset(pump->feedforward.releaseTrim, 0, sizeof(saved));
+  const float withoutTrim = VP37_feedForward(pump, target);
+  memcpy(pump->feedforward.releaseTrim, saved, sizeof(saved));
+  TEST_ASSERT_FLOAT_WITHIN(.001f, applied, withTrim - withoutTrim);
+}
+
+/**
+ * @brief Prepare a pump for process tests and learn a release trim at 50 %
+ * from one settled hold and its release.
+ * @param ms Mock time, advanced by the steps run.
+ * @param target Receives the position of the 50 % demand [Hz].
+ * @return The pump, at rest with the trim learned.
+ */
+static VP37Pump *learnReleaseTrimAtHalf(uint32_t &ms, int32_t &target) {
+  VP37Pump *pump = vp37TestPump();
+  setupPumpForProcessTests(pump);
+  pump->pid.integralDeadbandTopHz = 0.0f;
+  VP37_setPositionDemandPercentage(pump, 50);
+  target = pump->demand.target;
+  holdAt(pump, ms, 400U, (int16_t)(target - 60));
+  holdAt(pump, ms, 260U, (int16_t)target);
+  VP37_setPositionDemandPercentage(pump, 0);
+  holdAt(pump, ms, 1200U, 120);
+  TEST_ASSERT_TRUE(pump->demand.atRest);
+  TEST_ASSERT_EQUAL_UINT32(1U, pump->feedforward.releaseTrimCommits);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHandedOver);
+  return pump;
+}
+
+void test_vp37_release_trim_moves_into_the_integral_at_the_settled_hold(void) {
+  uint32_t ms = 0U;
+  int32_t target = 0;
+  VP37Pump *pump = learnReleaseTrimAtHalf(ms, target);
+
+  // The next start brings the trim in through the feedforward; its first
+  // settled hold moves it into the integral without changing the command.
+  VP37_setPositionDemandPercentage(pump, 50);
+  holdAt(pump, ms, 122U, (int16_t)target);
+  TEST_ASSERT_EQUAL_INT32(target, pump->demand.desired);
+  const float trim = pump->feedforward.releaseTrimApplied;
+  TEST_ASSERT_GREATER_THAN_FLOAT(2.0f, trim);
+  float integralBefore = 0.0f;
+  int32_t commandBefore = 0;
+  for (uint32_t i = 0U; (i < 400U) && !pump->feedforward.releaseTrimHandedOver;
+       i++) {
+    integralBefore = pump->pid.terms.integral;
+    commandBefore = pump->output.finalPWM;
+    holdAt(pump, ms, 1U, (int16_t)target);
+  }
+  // The hold hands over at the step after it, inside the correction step.
+  TEST_ASSERT_TRUE(pump->feedforward.releaseTrimHandedOver);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHandoverPending);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, pump->feedforward.releaseTrimRemainder);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, pump->feedforward.releaseTrimApplied);
+  TEST_ASSERT_FLOAT_WITHIN(.05f, integralBefore + trim,
+                           pump->pid.terms.integral);
+  TEST_ASSERT_INT32_WITHIN(1, commandBefore, pump->output.finalPWM);
+  holdAt(pump, ms, 1U, (int16_t)target);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, pump->feedforward.releaseTrimApplied);
+  TEST_ASSERT_INT32_WITHIN(1, commandBefore, pump->output.finalPWM);
+
+  // Down the stroke the correction stays whole, also where no knot learned
+  // it, instead of following the position.
+  const float carried = pump->pid.terms.integral;
+  VP37_setPositionDemandPercentage(pump, 45);
+  const int32_t lower = pump->demand.target;
+  for (uint32_t i = 0U; i < 40U; i++) {
+    holdAt(pump, ms, 1U, (int16_t)pump->demand.desired);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, pump->feedforward.releaseTrimApplied);
+    TEST_ASSERT_FLOAT_WITHIN(.5f, carried, pump->pid.terms.integral);
+  }
+  TEST_ASSERT_EQUAL_INT32(lower, pump->demand.desired);
+
+  // The release at rest returns the trim to the feedforward of the next
+  // start.
+  VP37_setPositionDemandPercentage(pump, 0);
+  holdAt(pump, ms, 1200U, 120);
+  TEST_ASSERT_TRUE(pump->demand.atRest);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHandedOver);
+  VP37_setPositionDemandPercentage(pump, 50);
+  holdAt(pump, ms, 122U, (int16_t)target);
+  TEST_ASSERT_GREATER_THAN_FLOAT(2.0f, pump->feedforward.releaseTrimApplied);
+
+  // A reset of the correction drops what the integral took over, so the
+  // feedforward takes the trim back.
+  for (uint32_t i = 0U; (i < 400U) && !pump->feedforward.releaseTrimHandedOver;
+       i++) {
+    holdAt(pump, ms, 1U, (int16_t)target);
+  }
+  TEST_ASSERT_TRUE(pump->feedforward.releaseTrimHandedOver);
+  VP37_setVP37PID(pump, pump->pid.kp, pump->pid.ki, pump->pid.kd, true);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHandedOver);
+  holdAt(pump, ms, 1U, (int16_t)target);
+  TEST_ASSERT_GREATER_THAN_FLOAT(2.0f, pump->feedforward.releaseTrimApplied);
+}
+
+void test_vp37_release_trim_hand_over_waits_for_a_free_correction(void) {
+  VP37Pump *pump = vp37TestPump();
+  setupPumpForProcessTests(pump);
+  pump->feedback.adjustMin = 0;
+  pump->feedback.adjustMax = 10000;
+  pump->feedback.calibratedMin = pump->feedback.adjustMin;
+  pump->feedback.calibratedMax = pump->feedback.adjustMax;
+  pump->feedback.position = 5000;
+  pump->demand.desiredPosition = 5000.0f;
+  pump->demand.desired = 5000;
+  pump->feedforward.pwm = 600.0f;
+  pump->feedforward.releaseTrimApplied = 30.0f;
+  pump->feedforward.releaseTrimHandoverPending = true;
+  pump->pid.negativeLimit = -5.0f;
+  pump->pid.upperLimit = 340.0f;
+  // A correction held at its floor would take the trim into the integral
+  // without passing it to the command; the feedforward keeps it meanwhile.
+  pump->pid.error = -4000;
+  TEST_ASSERT_EQUAL(HAL_OK, VP37_stepDampedCorrection(pump, .005f, 0.0f,
+                                                      pump->demand.desired));
+  TEST_ASSERT_TRUE(pump->pid.terms.saturated_low);
+  TEST_ASSERT_TRUE(pump->feedforward.releaseTrimHandoverPending);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHandedOver);
+  TEST_ASSERT_EQUAL_FLOAT(600.0f, pump->feedforward.pwm);
+  TEST_ASSERT_EQUAL_FLOAT(30.0f, pump->feedforward.releaseTrimApplied);
+
+  // Free again, with an integral limit of 10 PWM: the integral takes what it
+  // can and the rest stays in the feedforward.
+  pump->pid.error = 0;
+  pump->pid.negativeLimit = -220.0f;
+  hal_pid_controller_set_max_integral(pump->pid.controller,
+                                      10.0f / pump->pid.ki);
+  const float integralBefore = pump->pid.terms.integral;
+  TEST_ASSERT_EQUAL(HAL_OK, VP37_stepDampedCorrection(pump, .005f, 0.0f,
+                                                      pump->demand.desired));
+  const float applied = pump->pid.terms.integral - integralBefore;
+  TEST_ASSERT_FALSE(pump->pid.terms.saturated_low);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHandoverPending);
+  TEST_ASSERT_TRUE(pump->feedforward.releaseTrimHandedOver);
+  TEST_ASSERT_FLOAT_WITHIN(.01f, 10.0f, pump->pid.terms.integral);
+  TEST_ASSERT_GREATER_THAN_FLOAT(1.0f, applied);
+  TEST_ASSERT_GREATER_THAN_FLOAT(15.0f, pump->feedforward.releaseTrimRemainder);
+  TEST_ASSERT_FLOAT_WITHIN(.001f, 600.0f - applied, pump->feedforward.pwm);
+  TEST_ASSERT_FLOAT_WITHIN(.001f, 30.0f - applied,
+                           pump->feedforward.releaseTrimRemainder);
+  TEST_ASSERT_FLOAT_WITHIN(.001f, 30.0f - applied,
+                           pump->feedforward.releaseTrimApplied);
+}
+
+void test_vp37_release_trim_hands_over_when_the_target_moves(void) {
+  uint32_t ms = 0U;
+  int32_t target = 0;
+  VP37Pump *pump = learnReleaseTrimAtHalf(ms, target);
+
+  // The approach to the standing target follows the position with the trim,
+  // still short of the settled second.
+  VP37_setPositionDemandPercentage(pump, 50);
+  holdAt(pump, ms, 122U, (int16_t)target);
+  TEST_ASSERT_EQUAL_INT32(target, pump->demand.desired);
+  const float trim = pump->feedforward.releaseTrimApplied;
+  TEST_ASSERT_GREATER_THAN_FLOAT(2.0f, trim);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHoldValid);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHandoverPending);
+
+  // A lone rising step still stands; a second change within
+  // VP37_TARGET_STABLE_MS makes the target tracked, which ends the approach.
+  VP37_setPositionDemandPercentage(pump, 51);
+  holdAt(pump, ms, 1U, (int16_t)target);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHandoverPending);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHandedOver);
+  const float integralBefore = pump->pid.terms.integral;
+  VP37_setPositionDemandPercentage(pump, 52);
+  holdAt(pump, ms, 1U, (int16_t)target);
+  TEST_ASSERT_TRUE(pump->feedforward.releaseTrimHandoverPending);
+  holdAt(pump, ms, 1U, (int16_t)target);
+  TEST_ASSERT_TRUE(pump->feedforward.releaseTrimHandedOver);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHandoverPending);
+  TEST_ASSERT_FLOAT_WITHIN(1e-3f, 0.0f, pump->feedforward.releaseTrimRemainder);
+  TEST_ASSERT_FLOAT_WITHIN(.5f, integralBefore + trim,
+                           pump->pid.terms.integral);
+
+  // The tracked demand moves without the trim's slope along the stroke.
+  for (uint32_t step = 0U; step < 20U; step++) {
+    VP37_setPositionDemandPercentage(pump, (float)(52U - step));
+    holdAt(pump, ms, 1U, (int16_t)pump->demand.desired);
+    TEST_ASSERT_FLOAT_WITHIN(1e-3f, 0.0f, pump->feedforward.releaseTrimApplied);
+  }
+
+  // After rest a falling step ends the approach as well, before any hold,
+  // and the descent keeps the correction whole.
+  VP37_setPositionDemandPercentage(pump, 0);
+  holdAt(pump, ms, 1200U, 120);
+  TEST_ASSERT_TRUE(pump->demand.atRest);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHandedOver);
+  VP37_setPositionDemandPercentage(pump, 50);
+  holdAt(pump, ms, 122U, (int16_t)target);
+  TEST_ASSERT_GREATER_THAN_FLOAT(2.0f, pump->feedforward.releaseTrimApplied);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHandedOver);
+  VP37_setPositionDemandPercentage(pump, 45);
+  holdAt(pump, ms, 2U, (int16_t)pump->demand.desired);
+  TEST_ASSERT_TRUE(pump->feedforward.releaseTrimHandedOver);
+  const float carried = pump->pid.terms.integral;
+  for (uint32_t i = 0U; i < 40U; i++) {
+    holdAt(pump, ms, 1U, (int16_t)pump->demand.desired);
+    TEST_ASSERT_FLOAT_WITHIN(1e-3f, 0.0f, pump->feedforward.releaseTrimApplied);
+    TEST_ASSERT_FLOAT_WITHIN(.5f, carried, pump->pid.terms.integral);
+  }
+}
+
+void test_vp37_release_trim_learns_each_hold_at_its_end(void) {
+  VP37Pump *pump = vp37TestPump();
+  setupPumpForProcessTests(pump);
+  pump->pid.integralDeadbandTopHz = 0.0f;
+  uint32_t ms = 0U;
+  // A first hold at 30 %, reached 60 Hz short so that the integral builds.
+  VP37_setPositionDemandPercentage(pump, 30);
+  const int32_t lower = pump->demand.target;
+  holdAt(pump, ms, 400U, (int16_t)(lower - 60));
+  holdAt(pump, ms, 260U, (int16_t)lower);
+  TEST_ASSERT_TRUE(pump->feedforward.releaseTrimHoldValid);
+  TEST_ASSERT_TRUE(pump->feedforward.releaseTrimHandedOver);
+  const float lowerHeld = pump->feedforward.releaseTrimHoldPwm;
+  TEST_ASSERT_GREATER_THAN_FLOAT(5.0f, lowerHeld);
+  TEST_ASSERT_EQUAL_UINT32(0U, pump->feedforward.releaseTrimCommits);
+
+  // A step up ends that hold. The drive no longer reads the knots, so the
+  // hold teaches them at once and the feedforward keeps its trim part.
+  const float applied = pump->feedforward.releaseTrimApplied;
+  VP37_setPositionDemandPercentage(pump, 70);
+  const int32_t upper = pump->demand.target;
+  holdAt(pump, ms, 1U, (int16_t)lower);
+  TEST_ASSERT_EQUAL_UINT32(1U, pump->feedforward.releaseTrimCommits);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHoldValid);
+  TEST_ASSERT_EQUAL_FLOAT(applied, pump->feedforward.releaseTrimApplied);
+
+  // The hold at 70 % is learned when the descent to rest begins; rest adds
+  // nothing on top.
+  holdAt(pump, ms, 400U, (int16_t)(upper - 60));
+  holdAt(pump, ms, 260U, (int16_t)upper);
+  TEST_ASSERT_TRUE(pump->feedforward.releaseTrimHoldValid);
+  const float upperHeld = pump->feedforward.releaseTrimHoldPwm;
+  VP37_setPositionDemandPercentage(pump, 0);
+  holdAt(pump, ms, 1U, (int16_t)upper);
+  TEST_ASSERT_EQUAL_UINT32(2U, pump->feedforward.releaseTrimCommits);
+  holdAt(pump, ms, 1200U, 120);
+  TEST_ASSERT_TRUE(pump->demand.atRest);
+  TEST_ASSERT_EQUAL_UINT32(2U, pump->feedforward.releaseTrimCommits);
+
+  // Both levels now start from rest with part of their own correction.
+  VP37_setPositionDemandPercentage(pump, 30);
+  holdAt(pump, ms, 122U, (int16_t)(lower - 60));
+  TEST_ASSERT_EQUAL_INT32(lower, pump->demand.desired);
+  TEST_ASSERT_FLOAT_WITHIN(.05f, VP37_RELEASE_TRIM_LEARN_RATE * lowerHeld,
+                           pump->feedforward.releaseTrimApplied);
+  VP37_setPositionDemandPercentage(pump, 0);
+  holdAt(pump, ms, 1200U, 120);
+  TEST_ASSERT_TRUE(pump->demand.atRest);
+  VP37_setPositionDemandPercentage(pump, 70);
+  holdAt(pump, ms, 160U, (int16_t)(upper - 60));
+  TEST_ASSERT_EQUAL_INT32(upper, pump->demand.desired);
+  TEST_ASSERT_FLOAT_WITHIN(.05f, VP37_RELEASE_TRIM_LEARN_RATE * upperHeld,
+                           pump->feedforward.releaseTrimApplied);
+}
+
+void test_vp37_release_trim_needs_a_settled_free_hold_and_stays_bounded(void) {
+  VP37Pump *pump = vp37TestPump();
+  setupPumpForProcessTests(pump);
+  pump->pid.integralDeadbandTopHz = 0.0f;
+  uint32_t ms = 0U;
+  VP37_setPositionDemandPercentage(pump, 50);
+  const int32_t target = pump->demand.target;
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, pump->pid.integralOverride);
+  // Under the settled second nothing is recorded, so the release learns
+  // nothing.
+  holdAt(pump, ms, 150U, (int16_t)(target - 60));
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHoldValid);
+  VP37_setPositionDemandPercentage(pump, 0);
+  holdAt(pump, ms, 1200U, 120);
+  TEST_ASSERT_TRUE(pump->demand.atRest);
+  TEST_ASSERT_EQUAL_UINT32(0U, pump->feedforward.releaseTrimCommits);
+
+  // A clipped command does not show what the hold needs, however long it
+  // has been settled.
+  VP37_setPositionDemandPercentage(pump, 50);
+  holdAt(pump, ms, 122U, (int16_t)target);
+  TEST_ASSERT_EQUAL_INT32(target, pump->demand.desired);
+  pump->feedforward.releaseTrimSettledS = 2.0f * VP37_RELEASE_TRIM_SETTLE_S;
+  pump->pid.saturatedHigh = true;
+  VP37_noteReleaseTrimHold(pump, true, true, 0.005f);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHoldValid);
+  pump->pid.saturatedHigh = false;
+  VP37_noteReleaseTrimHold(pump, true, true, 0.005f);
+  TEST_ASSERT_TRUE(pump->feedforward.releaseTrimHoldValid);
+  VP37_noteReleaseTrimHold(pump, true, false, 0.005f);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, pump->feedforward.releaseTrimSettledS);
+  // That hold still keeps its trim, which the approach reads, so its end
+  // leaves the knots to the release; once the trim is in the integral, the
+  // end of a hold teaches them.
+  TEST_ASSERT_TRUE(pump->feedforward.releaseTrimHoldValid);
+  TEST_ASSERT_EQUAL_UINT32(0U, pump->feedforward.releaseTrimCommits);
+  pump->feedforward.releaseTrimHandedOver = true;
+  VP37_noteReleaseTrimHold(pump, true, false, 0.005f);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHoldValid);
+  TEST_ASSERT_EQUAL_UINT32(1U, pump->feedforward.releaseTrimCommits);
+  pump->feedforward.releaseTrimHandedOver = false;
+  memset(pump->feedforward.releaseTrim, 0,
+         sizeof(pump->feedforward.releaseTrim));
+
+  // A hold far beyond the authority takes each knot only to the integral
+  // limit at that knot.
+  const uint32_t knot = VP37_MAP_TRIM_KNOTS / 2U;
+  const float limit = VP37_strokeTaper(
+      &VP37_INTEGRAL_LIMIT_MAP[0U][0U], VP37_STROKE_TAPER_KNOTS,
+      (float)knot * (100.0f / (float)(VP37_MAP_TRIM_KNOTS - 1U)));
+  for (uint32_t i = 0U; i < 12U; i++) {
+    pump->feedforward.releaseTrimHoldPercent = 50.0f;
+    pump->feedforward.releaseTrimHoldPwm = -1000.0f;
+    pump->feedforward.releaseTrimHoldValid = true;
+    VP37_commitReleaseTrim(pump);
+  }
+  TEST_ASSERT_EQUAL_FLOAT(-limit, pump->feedforward.releaseTrim[knot]);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, pump->feedforward.releaseTrim[knot - 1U]);
+
+  // The learned map trim keeps its own law: with it on, the release trim
+  // neither applies nor learns.
+  pump->feedforward.mapTrimEnabled = true;
+  VP37_setPositionDemandPercentage(pump, 50);
+  holdAt(pump, ms, 120U, (int16_t)target);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, pump->feedforward.releaseTrimApplied);
+  pump->feedforward.releaseTrimHoldPwm = 10.0f;
+  pump->feedforward.releaseTrimHoldValid = true;
+  const uint32_t commits = pump->feedforward.releaseTrimCommits;
+  VP37_commitReleaseTrim(pump);
+  TEST_ASSERT_EQUAL_UINT32(commits, pump->feedforward.releaseTrimCommits);
+  TEST_ASSERT_FALSE(pump->feedforward.releaseTrimHoldValid);
+}
+
 void test_vp37_fresh_supply_scales_the_command_with_bounded_prediction(void) {
   VP37Pump *pump = vp37TestPump();
   setupPumpForProcessTests(pump);
@@ -5142,8 +5618,6 @@ void test_vp37_fresh_supply_scales_the_command_with_bounded_prediction(void) {
   pump->supply.cycleValid = true;
   pump->supply.cycleVolts = 14.5f;
   pump->supply.cycleUs = 0U;
-  pump->supply.localReady = true;
-  pump->supply.localScale = 1.0f;
   VP37_setPositionDemandPercentage(pump, 50);
   hal_mock_set_micros(0U);
   injectAdjRegisterData(4500, 145, 49, ADJ_STATUS_OK);
@@ -5212,7 +5686,7 @@ void test_september_reference_keeps_motion_at_95_and_small_deadband(void) {
   TEST_ASSERT_FALSE(pump->pid.integralHold);
 }
 
-void test_september_reference_ramp_has_no_arrival_brake_and_uses_adj_supply(
+void test_september_reference_ramp_has_no_arrival_brake_and_uses_ecu_supply(
     void) {
   VP37Pump *pump = vp37TestPump();
   setupPumpForProcessTests(pump);
@@ -5225,9 +5699,15 @@ void test_september_reference_ramp_has_no_arrival_brake_and_uses_adj_supply(
   const float before = pump->demand.desiredPosition;
   VP37_setPositionDemandPercentage(pump, 91.0f);
   hal_mock_set_millis(100);
+  // The Adjustometer reports 14.4 V while the ECU reads 12 V: only the ECU
+  // reading scales the command, as in the other laws.
   injectAdjRegisterData(8200, 144, 49, ADJ_STATUS_OK);
+  injectLocalSupplyVoltage(12.0f);
   VP37_process(pump);
-  TEST_ASSERT_FLOAT_WITHIN(0.001f, 12.0f / 14.4f, pump->supply.correction);
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, 14.4f, pump->feedback.supplyVolts);
+  TEST_ASSERT_FLOAT_WITHIN(0.002f, pump->supply.localVolts,
+                           pump->supply.inputVolts);
+  TEST_ASSERT_FLOAT_WITHIN(0.015f, 1.0f, pump->supply.correction);
   TEST_ASSERT_FLOAT_WITHIN(0.001f, 1.0f, pump->thermal.scale);
   TEST_ASSERT_GREATER_THAN_FLOAT(before, pump->demand.desiredPosition);
   TEST_ASSERT_FALSE(pump->pid.integralHold);
@@ -5557,7 +6037,8 @@ static VP37Pump *prepareCalibrationProbe(void) {
   pump->demand.desired = pump->feedback.adjustMin;
   pump->demand.desiredValid = true;
   pump->output.finalPWM = 0;
-  pump->callbacks.setDriveEnabled(true);
+  // The bench probe runs whatever the stop valve does.
+  pump->callbacks.setStopValveOpen(false);
   return pump;
 }
 
@@ -5615,9 +6096,6 @@ void test_calibration_probe_refuses_active_or_unreleased_state(void) {
   TEST_ASSERT_EQUAL_INT(HAL_ESTATE,
                         VP37_probeCalibrationMaximum(pump, &maximum));
   pump->pid.terms.integral = 0.0f;
-  pump->callbacks.setDriveEnabled(false);
-  TEST_ASSERT_EQUAL_INT(HAL_ESTATE,
-                        VP37_probeCalibrationMaximum(pump, &maximum));
   TEST_ASSERT_EQUAL_INT32(-1, s_vp37Board.lastQuantityPwm);
   TEST_ASSERT_EQUAL_INT32(-1, maximum);
 }
@@ -5819,6 +6297,8 @@ static VP37Pump *prepareSlowDamping(void) {
   setupPumpForProcessTests(pump);
   pump->feedback.adjustMin = 0;
   pump->feedback.adjustMax = 10000;
+  pump->feedback.calibratedMin = pump->feedback.adjustMin;
+  pump->feedback.calibratedMax = pump->feedback.adjustMax;
   pump->feedback.position = 9500;
   pump->demand.desiredPosition = 9500.0f;
   pump->pid.fullRangePrototype = true;
@@ -5965,6 +6445,8 @@ static void prepareReferencePump(VP37Pump *pump, float beta, int32_t position) {
   setupPumpForProcessTests(pump);
   pump->feedback.adjustMin = 0;
   pump->feedback.adjustMax = 10000;
+  pump->feedback.calibratedMin = pump->feedback.adjustMin;
+  pump->feedback.calibratedMax = pump->feedback.adjustMax;
   pump->feedback.position = position;
   pump->demand.desiredPosition = (float)position;
   pump->demand.desired = position;
@@ -6908,6 +7390,8 @@ static float rampBrakingTrim(bool enabled, bool rising, bool leading,
   pump->demand.physicalLimitPercent = 100.0f;
   pump->feedback.adjustMin = 0;
   pump->feedback.adjustMax = 10000;
+  pump->feedback.calibratedMin = pump->feedback.adjustMin;
+  pump->feedback.calibratedMax = pump->feedback.adjustMax;
   VP37_setPositionDemandPercentage(pump, rising ? 0.0f : 90.0f);
   injectAdjRegisterData(rising ? 0 : 9000, 144, 49, ADJ_STATUS_OK);
   VP37_process(pump);
@@ -7132,6 +7616,8 @@ static VP37Pump *prepareDescentQualification(void) {
   VP37_resetMotionIntegralGate(pump);
   pump->feedback.adjustMin = 100;
   pump->feedback.adjustMax = 10100;
+  pump->feedback.calibratedMin = pump->feedback.adjustMin;
+  pump->feedback.calibratedMax = pump->feedback.adjustMax;
   pump->feedback.position = 10000;
   pump->pid.integralDeadbandHz = 61.0f;
   pump->pid.terms.integral = -20.0f;
@@ -7231,6 +7717,8 @@ void test_descent_trace_waits_beyond_buffer_duration_and_retains_previous_step(
   pump->pid.researchMotionIntegralGate = true;
   pump->feedback.adjustMin = 0;
   pump->feedback.adjustMax = 10000;
+  pump->feedback.calibratedMin = pump->feedback.adjustMin;
+  pump->feedback.calibratedMax = pump->feedback.adjustMax;
   TEST_ASSERT_EQUAL(HAL_OK, VP37_setPositionDemandPercentage(pump, 95.0f));
   TEST_ASSERT_EQUAL(HAL_OK, VP37_startTraceOnDescent(pump));
   VP37TraceSample sample = {};
@@ -8337,6 +8825,10 @@ int main(void) {
   RUN_TEST(test_vp37_hot_negative_error_keeps_original_range);
   RUN_TEST(test_vp37_pwm_limit_matches_physical_resolution);
   RUN_TEST(test_vp37_process_disables_after_adj_comm_cutoff_timeout);
+  RUN_TEST(test_vp37_slow_failed_reads_end_the_drive_within_the_cutoff);
+  RUN_TEST(test_vp37_fault_runs_continue_across_a_restart_of_the_pump);
+  RUN_TEST(
+      test_vp37_stopped_pump_keeps_reading_and_publishing_the_adjustometer);
   RUN_TEST(test_vp37_init_without_board_services_leaves_the_pump_stopped);
   RUN_TEST(test_vp37_set_callbacks_checks_required_entries_and_fills_defaults);
   RUN_TEST(test_vp37_board_services_stay_fixed_after_init_and_stop);
@@ -8350,15 +8842,14 @@ int main(void) {
   RUN_TEST(test_vp37_voltage_scale_follows_cranking_drop_and_recovery);
   RUN_TEST(test_vp37_voltage_correction_tracks_exact_gain_during_drop);
   RUN_TEST(test_vp37_voltage_filter_settles_at_center_of_local_ripple);
-  RUN_TEST(test_vp37_voltage_compensation_uses_fast_local_adc_and_fallback);
+  RUN_TEST(test_vp37_voltage_compensation_uses_only_the_ecu_supply_reading);
   RUN_TEST(
       test_vp37_cycle_voltage_selection_rejects_stale_invalid_and_rest_samples);
   RUN_TEST(test_vp37_voltage_compensation_uses_safe_dual_fault_fallback);
   RUN_TEST(test_vp37_over_range_supply_keeps_reducing_the_command);
   RUN_TEST(test_vp37_overvoltage_needs_the_adjustometer_above_its_range);
-  RUN_TEST(
-      test_vp37_ecu_supply_outside_its_range_hands_over_to_the_adjustometer);
-  RUN_TEST(test_vp37_out_of_range_period_mean_hands_over_without_a_prediction);
+  RUN_TEST(test_vp37_ecu_supply_outside_its_range_reports_without_a_handover);
+  RUN_TEST(test_vp37_out_of_range_period_mean_keeps_scaling_the_command);
   RUN_TEST(
       test_vp37_adjustometer_voltage_flag_counts_against_a_clear_ecu_reading);
   RUN_TEST(test_vp37_voltage_scale_follows_gradual_supply_changes_closely);
@@ -8367,8 +8858,7 @@ int main(void) {
   RUN_TEST(test_vp37_scanned_supply_recovers_both_steps_within_30ms);
   RUN_TEST(test_vp37_scanned_supply_rejects_phase_ripple_with_clipped_current);
   RUN_TEST(test_vp37_scanned_supply_ramp_handles_microsecond_wrap);
-  RUN_TEST(test_vp37_scanned_supply_expires_and_recovers_without_recalibration);
-  RUN_TEST(test_vp37_supply_scale_learns_on_the_scan_mean_not_the_snapshot);
+  RUN_TEST(test_vp37_scanned_supply_expires_and_recovers);
   RUN_TEST(test_vp37_shunt_zero_learns_only_while_the_actuator_is_released);
   RUN_TEST(test_vp37_supply_ramp_preserves_drive_between_pwm_latches);
   RUN_TEST(test_vp37_supply_steps_settle_with_latched_pwm);
@@ -8432,11 +8922,17 @@ int main(void) {
   RUN_TEST(
       test_vp37_integral_hold_bands_stay_fixed_under_the_scheduled_dead_zone);
   RUN_TEST(test_vp37_map_trim_absorbs_the_settled_integral_without_a_bump);
+  RUN_TEST(test_vp37_release_trim_carries_a_settled_hold_into_the_next_start);
+  RUN_TEST(test_vp37_release_trim_moves_into_the_integral_at_the_settled_hold);
+  RUN_TEST(test_vp37_release_trim_hand_over_waits_for_a_free_correction);
+  RUN_TEST(test_vp37_release_trim_hands_over_when_the_target_moves);
+  RUN_TEST(test_vp37_release_trim_learns_each_hold_at_its_end);
+  RUN_TEST(test_vp37_release_trim_needs_a_settled_free_hold_and_stays_bounded);
   RUN_TEST(test_vp37_fresh_supply_scales_the_command_with_bounded_prediction);
   RUN_TEST(test_vp37_init_status_names_every_result);
   RUN_TEST(test_september_reference_keeps_motion_at_95_and_small_deadband);
   RUN_TEST(
-      test_september_reference_ramp_has_no_arrival_brake_and_uses_adj_supply);
+      test_september_reference_ramp_has_no_arrival_brake_and_uses_ecu_supply);
   RUN_TEST(test_full_range_prototype_has_bidirectional_integral_authority);
   RUN_TEST(test_full_range_uses_base_hold_offset_release_and_current_policy);
   RUN_TEST(test_full_range_integral_recovers_above_old_cap_and_respects_output);

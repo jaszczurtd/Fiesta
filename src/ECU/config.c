@@ -265,7 +265,11 @@ ecuParamsPersist(const ecu_params_values_t *values) {
       .size = (uint16_t)sizeof(blob),
   };
   const hal_status_t persistStatus =
+#ifdef VP37
+      vp37AdapterExecuteParked(ecuParamsPersistBlob, &context);
+#else
       ecuPersistenceExecute(ecuParamsPersistBlob, &context);
+#endif
   if (persistStatus != HAL_OK) {
     hal_derr("ECU params persistence failed: %s",
              hal_status_to_string(persistStatus));

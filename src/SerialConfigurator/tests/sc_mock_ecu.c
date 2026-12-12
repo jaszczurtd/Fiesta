@@ -123,8 +123,8 @@ static bool vp37_command(const char *command, char *response, size_t size,
     if (!gate(response, size)) {
       return true;
     }
-    if (s_ecu.engine_running) {
-      reply(response, size, SC_REPLY_NOT_READY_ENGINE_RUNNING);
+    if (s_ecu.engine_running || s_ecu.vp37_drive_active || s_ecu.vp37_busy) {
+      reply(response, size, SC_REPLY_NOT_READY_BUSY);
     } else if (s_ecu.vp37_storage_fails) {
       reply(response, size, SC_REPLY_NOT_READY_STORAGE_FAILED);
     } else {
@@ -135,9 +135,7 @@ static bool vp37_command(const char *command, char *response, size_t size,
     if (!gate(response, size)) {
       return true;
     }
-    if (s_ecu.engine_running) {
-      reply(response, size, SC_REPLY_NOT_READY_ENGINE_RUNNING);
-    } else if (s_ecu.vp37_busy) {
+    if (s_ecu.vp37_busy) {
       reply(response, size, SC_REPLY_NOT_READY_BUSY);
     } else {
       s_ecu.vp37_runs++;

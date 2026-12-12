@@ -14,16 +14,17 @@ Polecenia wysyła konsola właściciela portu. Nie otwieraj dodatkowego monitora
 | Odczytać dostępne testy i parametry | `list`, `params` | Odczyt bez uruchamiania testu. |
 | Włączyć nadzór sesji konsoli | `watch <ms>` | 1000-600000 ms; każda linia odnawia czas. Po restarcie nadzór jest wyłączony. |
 | Zakończyć test | `stop` | Zakończenie testu i zwolnienie jego wyjść; ECU zeruje żądanie testu. |
-| Zatrzymać napęd VP37 | `X` | Zatrzymuje pompę, a podczas kalibracji startowej także jej powtórki. Pompa stoi do następnego startu albo wymuszonej kalibracji. |
-| Skasować zapisaną referencję VP37 | `calclear` | Najpierw zatrzymaj sygnał RPM. Pracująca pompa zachowuje skok; następny start albo wymuszona kalibracja z SerialConfiguratora zmierzy go od nowa. |
+| Zatrzymać napęd VP37 | `X` | Zatrzymuje pompę, a podczas kalibracji startowej także jej powtórki i oczekiwanie na zasilanie ECU. Pompa stoi do następnego startu albo wymuszonej kalibracji. |
+| Skasować zapisaną referencję VP37 | `calclear` | Po 500 ms bez zbocza Halla, przy zakończonych testach, gotowy regulator może wstrzymać sterowanie w spoczynku przy zerowym PWM, zamknąć P7 i skasować rekord. Sprawdź odpowiedź `VP37 calclear: HAL_OK`. |
 | Zadać pozycję spoczynkową | `S0` | Regulator dalej pracuje i może zapisywać kroki przy zerowym żądaniu. |
 | Zapisać pełny przebieg | `B2`, potem `B0` | Początek i koniec strumienia; odbierz końcowy rekord i sprawdź kompletność. |
 
 Gdy ECU kalibruje skok (przy starcie, między powtórkami albo w wymuszonej
 kalibracji), rdzeń sterujący nie trzyma pompy. Konsola odrzuca wtedy
 polecenia testów komunikatem `Test command refused: the controller does not
-hold the output`; `help`, `list`, `params`, `X` i `calclear` działają dalej.
-Testy konfiguratora dostają w tym czasie `SC_NOT_READY BUSY`.
+hold the output`. Nadal możesz użyć `help`, `list`, `params` i `X`.
+Jeśli kalibracja lub jej powtórzenie są w toku, `calclear` zgłasza
+`HAL_EBUSY`. Testy konfiguratora dostają w tym czasie `SC_NOT_READY BUSY`.
 
 ## Czytanie nastaw
 
@@ -54,8 +55,9 @@ samochodu. Odpowiedniki CLI podaje [instrukcja kompilacji](../../../doc/BUILDING
 W `BENCH` opcja `ECU_SC_TESTS_RPM_INTERLOCK` ma domyślnie wartość `0`,
 więc testy konfiguratora mogą działać przy RPM podawanym z generatora.
 Ustawienie `1` odrzuca lub zatrzymuje testy konfiguratora powyżej
-`ECU_SC_TESTS_RPM_LIMIT` rpm. Opcja nie dotyczy testów z konsoli;
-szczegóły podają [zasady testów funkcjonalnych](../../common/scDefinitions/PROTOCOL.pl.md#testy-funkcjonalne).
+`ECU_SC_TESTS_RPM_LIMIT` rpm. Przy obu ustawieniach ECU egzekwuje limit
+5000 obr./min dla VP37. Opcjonalny próg testów dotyczy wyłącznie
+konfiguratora. Szczegóły podają [zasady testów funkcjonalnych](../../common/scDefinitions/PROTOCOL.pl.md#testy-funkcjonalne).
 
 Testy z konsoli mają opcjonalny nadzór. `watch <ms>` uzbraja go z limitem
 1000-600000 ms: gdy przez ten czas nie przyjdzie żadna linia konsoli,
@@ -70,6 +72,9 @@ zadaniu tylko do upływu limitu. `G` nadal auto-zeruje pojedynczy postój `S`.
 Jednorazowe czynności DTC i KV wykonuje rdzeń 0. Rdzeń sterowania nadal
 obsługuje VP37 i przesuwa sekwencję testów po publikacji wyniku.
 Zatrzymanie testu anuluje czynność, która jeszcze nie zaczęła się wykonywać.
+`run kv` zapisuje tak jak każdy zapis pamięci pracującego ECU: gotowa pompa
+w spoczynku zamyka na czas zapisu zawór stop i otwiera go ponownie. Flash
+blokuje tylko test, który steruje zadaniem.
 `run dtc` podaje `ok`, gdy U0073 (`DTC_CAN_BUS_FAULT`) jest aktywny
 z detalem transmisji RPM (`DTC_DETAIL_CAN_TX_RPM`), albo `failed`
 w pozostałych przypadkach. Wynik sprawdza stan w pamięci zaraz po
@@ -102,8 +107,8 @@ wybór montażu w VS Code. Interfejsy:
 - **I²C:** ECU master na dwóch magistralach. I²C0 (GP0/GP1, 400 kHz) obsługuje
   tylko Adjustometer `0x57`. Na I²C1 (GP2/GP3) pracuje ekspander przekaźników
   PCF8574 `0x20` ze znamionowymi 100 kHz; typ HAL `nxp,pcf8574` odrzuca
-  szybszy zegar w kontroli drzewa. Każda magistrala ma własną blokadę, więc
-  zapis ekspandera nie opóźnia odczytu położenia.
+  szybszy zegar w kontroli drzewa. Zapis ekspandera korzysta z blokady I²C1,
+  a odczyt położenia z blokady I²C0.
 - **SPI:** dwa MCP2515, CAN0 dla samochodu, CAN1 dla OBD-II.
 - **ADC:** sześć wejść przez HC4051 (temperatury płynu, oleju i powietrza,
   przepustnica, paliwo, ciśnienie dolotu), zasilanie oraz bocznik VP37 na
@@ -134,25 +139,35 @@ przyjmuje `C0`/`C1` do porównania sprzężenia wyłączonego i włączonego prz
 jedno API położenia. Test modelu elektrycznego nie potwierdza stabilności
 mechanicznej; postoje u góry i ruch wymagają walidacji sprzętowej.
 
-`min` i `max` w `VP37 CFG` to obowiązujące granice skoku po korekcie
-temperatury paliwa opisanej w [opisie sterowania](CONTROL.pl.md#skalibrowany-skok-i-temperatura-paliwa).
-`calmin` i `calmax` podają granice osi przy `calft` w °C (pole ma znaczenie
-przy `calftok:1`). `calsrc` przyjmuje `measured` dla osi z jednego
+`min` i `max` w `VP37 CFG` to granice skoku w jednostkach skoku, po
+kalibracji 0 i 8192; `tar`, `des`, `adj` i `err` w `VP37 C` używają tych
+samych jednostek. `smin` i `smax` to obowiązujące końce na skali czujnika.
+Są równe `calmin` i `calmax`, bo końce nie zmieniają się z temperaturą, jak
+wyjaśnia [opis sterowania](CONTROL.pl.md#skalibrowany-skok-i-temperatura-paliwa).
+`hz` i `hzraw` pozostają surowymi wartościami ramki: położenie na skali
+czujnika to 32768 minus `hz`. `calmin` i `calmax` podają granice osi na skali
+czujnika przy `calft` w °C (pole ma znaczenie przy `calftok:1`). `calsrc` przyjmuje `measured` dla osi z jednego
 przejazdu, `learned` dla uśrednionej referencji osadzonej w zmierzonym
 punkcie powrotu oraz `reused` dla referencji z flasha osadzonej w
 zmierzonym punkcie startowym. `refrest` i `reftop` podają częstotliwości
-referencji w Hz, a `refft10` ich temperaturę paliwa w dziesiątych stopnia.
-Przy `measured` te trzy pola mają wartość zero. `ftf` podaje
-przefiltrowaną temperaturę paliwa, za którą podąża korekta, w °C, a `mincor`
-i `maxcor` obowiązujące korekty w Hz. `ftlim:1` oznacza, że obraz podąża
-za temperaturą paliwa; przy `ftlim:0` obie korekty pozostają zerowe.
-Położenia w Hz (`tar`, `des`, `adj` i granice) mają znak.
+referencji na skali czujnika, a `refft10` ich temperaturę paliwa
+w dziesiątych stopnia. Przy `measured` te trzy pola mają wartość zero.
+Wszystkie położenia mają znak. Rekordy kalibracji
+(`VP37 CAL`, `VP37 calibration:`) podają skalę czujnika, na której mierzą.
 
 BENCH ECU uruchamia [tę samą kalibrację](CONTROL.pl.md#start-z-zapisaną-kalibracją)
-co obraz samochodowy. Aby nagrać pełną kalibrację, zatrzymaj sygnał RPM,
-wyślij `S0`, `stop`, `X` i `calclear`, potwierdź `VP37 calclear: HAL_OK`
-i nagraj restart ECU. ECU zmierzy skok z aktywną blokadą Halla. Użyj
-tej procedury po regulacji pompy lub gdy nagranie wymaga świeżego MAX.
+co obraz samochodowy. Aby nagrać pełną kalibrację, wyślij `S0`, `stop` i `X`.
+Zatrzymaj generator RPM, odczekaj co najmniej 500 ms od ostatniego zbocza
+Halla i wyślij `calclear`. Po odpowiedzi `VP37 calclear: HAL_OK` nagraj
+restart. Aby ECU zapisało nową referencję we flashu, pozostaw generator
+wyłączony do końca kalibracji. Podczas przejazdu ECU może wyznaczyć skok
+w RAM także przy włączonym generatorze. Przy automatycznym starcie ECU
+może otworzyć zawór przy sygnale do 5000 obr./min. Powyżej tej prędkości
+zgłasza P0219 i odcina paliwo. Jeśli wywołasz `SC_VP37_CAL_RUN`
+w konfiguratorze i generator nadal pracuje przy końcowym sprawdzeniu,
+zawór pozostanie zamknięty, a próba zakończy się wynikiem `interrupted`.
+Wyłącz generator, aby ECU mogło ponowić próbę. Od ostatniego zbocza Halla
+musi minąć 500 ms, a od końca poprzedniej próby co najmniej sekunda.
 
 ## Zapis kalibracji i przebiegu
 

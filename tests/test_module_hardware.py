@@ -87,8 +87,10 @@ class ModuleHardwareTests(unittest.TestCase):
                 self.assertEqual([], found)
 
     def test_code_uses_the_generated_macros_directly(self) -> None:
+        # Files only: a tool directory such as `.codex` matches the pattern.
         sources = [path for module in MODULES
-                   for path in (REPO_ROOT / "src" / module).glob("*.[ch]*")]
+                   for path in (REPO_ROOT / "src" / module).glob("*.[ch]*")
+                   if path.is_file()]
         sources += list((REPO_ROOT / "src" / "common").rglob("*.[ch]"))
         for source in sources:
             with self.subTest(source=str(source.relative_to(REPO_ROOT))):

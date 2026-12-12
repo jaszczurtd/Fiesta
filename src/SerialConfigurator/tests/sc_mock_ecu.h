@@ -46,7 +46,8 @@ typedef struct {
   const char *status_reply;
   /* VP37 calibration (SC_VP37_CAL_*); Clocks never has it. */
   bool vp37_compiled;      /* false: firmware without the commands. */
-  bool vp37_busy;          /* SC_VP37_CAL_RUN answers BUSY. */
+  bool vp37_busy;          /* A calibration or functional test is pending. */
+  bool vp37_drive_active;  /* The actuator drive blocks a flash erase. */
   bool vp37_storage_fails; /* SC_VP37_CAL_CLEAR answers STORAGE_FAILED. */
   /* Status reads after a run: first this many fail on the transport (the
    * ECU blocked by an attempt), then this many report calibrating, then

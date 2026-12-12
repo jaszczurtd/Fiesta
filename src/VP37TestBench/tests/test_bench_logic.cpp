@@ -60,7 +60,8 @@ void test_display_follows_the_demand_pot(void) {
   hal_mock_adc_inject(JH_HW_NODE_VP37_SCAN_AUX_PIN_IN, 2048);
   hal_delay_ms(250U);
   app_task0();
-  TEST_ASSERT_EQUAL_STRING("2049 / 4096", hal_mock_display_last_print());
+  // The pot at half scale asks for half the stroke in stroke units.
+  TEST_ASSERT_EQUAL_STRING("4097 / 8192", hal_mock_display_last_print());
 }
 
 int main(void) {

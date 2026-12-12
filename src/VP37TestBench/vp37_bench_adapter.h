@@ -24,7 +24,7 @@ extern "C" {
 
 /**
  * @brief The bench's board services: the twin power-stage PWM channels, the
- * drive enable on a plain GPIO, the Adjustometer bus transfer and the
+ * stop valve output on a plain GPIO, the Adjustometer bus transfer and the
  * watchdog. The drive is always allowed; there is no engine to guard.
  */
 const VP37Callbacks *vp37BenchCallbacks(void);
@@ -40,8 +40,10 @@ const VP37Callbacks *vp37BenchCallbacks(void);
  * start ends as VP37_INIT_BASELINE_NOT_READY after the baseline timeout and the
  * bench keeps running with the pump stopped. With the pot at the top the start
  * measures the stroke again; see vp37BenchCalibrationForced().
- * @note Call on the core that will run VP37_process(): the scan's completion
- * interrupt belongs to the core that created it.
+ * @note The calibration neither switches nor reads the stop valve, so it runs
+ * whatever the valve does; a pump that started gets the valve open, without a
+ * readback check. Call on the core that will run VP37_process(): the scan's
+ * completion interrupt belongs to the core that created it.
  */
 VP37InitStatus vp37BenchAdapterStart(VP37Pump *pump);
 

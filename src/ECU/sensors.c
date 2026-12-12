@@ -26,7 +26,8 @@ typedef struct {
   size_t oilTableIdx;
   size_t oilValuesSet;
   float oilTable[HAL_MATH_ROLLING_AVERAGE_DEFAULT_SIZE];
-  unsigned char pcf8574State;
+  unsigned char pcf8574State; /* commanded outputs; only writes change it */
+  bool pcf8574Unconfirmed;    /* the expander did not take the last push */
   hal_pwm_freq_channel_t pwmVp37;
   hal_pwm_freq_channel_t pwmTurbo;
   hal_pwm_freq_channel_t pwmAngle;
@@ -40,6 +41,9 @@ typedef struct {
   float driverFilteredPercent;
   uint32_t driverDemandUpdatedMs;
   bool driverDemandReady;
+  float supplyVolts;        /* filtered GP28 reading behind F_VOLTS */
+  uint32_t supplyUpdatedMs; /* hal_millis() of that reading */
+  bool supplyReady;         /* supplyVolts holds a reading */
 } sensors_runtime_state_t;
 
 NOINIT static sensors_persistent_state_t s_sensorsPersistent;
@@ -50,6 +54,7 @@ static sensors_runtime_state_t s_sensorsState = {.collantTableIdx = 0,
                                                  .oilValuesSet = 0,
                                                  .oilTable = {0.0f},
                                                  .pcf8574State = 0,
+                                                 .pcf8574Unconfirmed = false,
                                                  .pwmVp37 = NULL,
                                                  .pwmTurbo = NULL,
                                                  .pwmAngle = NULL,
@@ -117,8 +122,9 @@ static float sensors_readNtcViaMux(uint8_t muxChannel, size_t *tableIdx,
  */
 static void sensors_startI2cBus(uint8_t bus, uint8_t sda, uint8_t scl,
                                 uint32_t clockHz) {
-  // A transfer cut by a reset can leave a target holding SDA low; up to nine
-  // SCL pulses and a STOP release it before the controller starts.
+  // A transfer cut by a reset can leave a target in the middle of a byte; up
+  // to nine SCL pulses, a START and a STOP release it before the controller
+  // starts.
   hal_status_t status = hal_i2c_bus_clear_bus(bus, sda, scl);
   if (!hal_status_is_error(status)) {
     status = hal_i2c_init_bus(bus, sda, scl, clockHz);
@@ -197,6 +203,9 @@ void initSensors(void) {
   s_sensorsState.driverDemandUpdatedMs = 0U;
   s_sensorsState.driverDemandReady = false;
   m_mutex_exit(valueFieldsMutex);
+  s_sensorsState.supplyVolts = 0.0f;
+  s_sensorsState.supplyUpdatedMs = 0U;
+  s_sensorsState.supplyReady = false;
 
   s_sensorsState.collantTableIdx = s_sensorsState.collantValuesSet = 0;
   s_sensorsState.oilTableIdx = s_sensorsState.oilValuesSet = 0;
@@ -556,9 +565,13 @@ float readBarPressure(void) {
  * @note The caller holds sensors_expanderMutex.
  */
 static hal_status_t sensors_expanderPushLatch(void) {
-  return hal_i2c_write_byte_bus_ex(JH_HW_NODE_EXPANDER_BUS_INDEX,
-                                   JH_HW_NODE_EXPANDER_ADDRESS,
-                                   s_sensorsState.pcf8574State, NULL);
+  const hal_status_t status = hal_i2c_write_byte_bus_ex(
+      JH_HW_NODE_EXPANDER_BUS_INDEX, JH_HW_NODE_EXPANDER_ADDRESS,
+      s_sensorsState.pcf8574State, NULL);
+  // pcf8574_retry() sends a byte the expander did not take again, so a
+  // switch-off that failed once still reaches the output.
+  s_sensorsState.pcf8574Unconfirmed = hal_status_is_error(status);
+  return status;
 }
 
 /**
@@ -608,26 +621,48 @@ void pcf8574_write(unsigned char pin, bool value) {
   sensors_expanderReport("pcf8574_write", status);
 }
 
-bool pcf8574_read(unsigned char pin) {
+hal_status_t pcf8574_readLevel(unsigned char pin, bool *level) {
   if (pin > 7) {
     derr("pcf8574_read invalid pin: %u", (unsigned)pin);
-    return false;
+    return HAL_EINVAL;
+  }
+  if (level == NULL) {
+    return HAL_EINVAL;
   }
 
+  // The pins only report: copying them into the commanded latch would keep
+  // an output that a failed write left on, and drop a pending switch-off.
   uint8_t raw = 0U;
   m_mutex_enter_blocking(sensors_expanderMutex);
   const hal_status_t status = hal_i2c_read_byte_bus_ex(
       JH_HW_NODE_EXPANDER_BUS_INDEX, JH_HW_NODE_EXPANDER_ADDRESS, &raw);
-  if (!hal_status_is_error(status)) {
-    // Commit the refreshed shadow latch while still holding the mutex,
-    // so pcf8574_write() cannot race on pcf8574State between the read and
-    // the store.
-    s_sensorsState.pcf8574State = raw;
-  }
   m_mutex_exit(sensors_expanderMutex);
 
   sensors_expanderReport("pcf8574_read", status);
-  return !hal_status_is_error(status) && ((raw & (uint8_t)(1u << pin)) != 0);
+  if (hal_status_is_error(status)) {
+    return status;
+  }
+  *level = (raw & (uint8_t)(1u << pin)) != 0U;
+  return HAL_OK;
+}
+
+bool pcf8574_read(unsigned char pin) {
+  bool level = false;
+  return (pcf8574_readLevel(pin, &level) == HAL_OK) && level;
+}
+
+void pcf8574_retry(void) {
+  m_mutex_enter_blocking(sensors_expanderMutex);
+  const bool pending = s_sensorsState.pcf8574Unconfirmed;
+  hal_status_t status = HAL_OK;
+  if (pending) {
+    status = sensors_expanderPushLatch();
+  }
+  m_mutex_exit(sensors_expanderMutex);
+  if (pending) {
+    // The failure was logged when it happened; a repeat only keeps the code.
+    dtcManagerSetActive(DTC_PCF8574_COMM_FAIL, hal_status_is_error(status));
+  }
 }
 
 /**
@@ -641,7 +676,33 @@ int32_t getRAWThrottle(void) {
   return (int32_t)(getGlobalValue(F_THROTTLE_POS));
 }
 
+/**
+ * @brief Refresh F_VOLTS from the ECU's own supply divider on GP28.
+ * @note The first reading stands as it is. Later readings pass a first-order
+ * filter of SENSORS_SUPPLY_FILTER_S over the time actually elapsed, so a late
+ * tick weighs its reading accordingly.
+ */
+static void sensors_updateSupplyVoltage(void) {
+  const float measured = getSystemSupplyVoltage();
+  const uint32_t nowMs = hal_millis();
+  float volts = measured;
+  if (s_sensorsState.supplyReady) {
+    const float dt =
+        (float)(uint32_t)(nowMs - s_sensorsState.supplyUpdatedMs) * 0.001f;
+    volts =
+        s_sensorsState.supplyVolts + ((measured - s_sensorsState.supplyVolts) *
+                                      dt / (SENSORS_SUPPLY_FILTER_S + dt));
+  }
+  s_sensorsState.supplyVolts = volts;
+  s_sensorsState.supplyUpdatedMs = nowMs;
+  s_sensorsState.supplyReady = true;
+  setGlobalValue(F_VOLTS, volts);
+}
+
 void readMediumValues(void) {
+  // The supply is read on every tick; the other values take turns.
+  sensors_updateSupplyVoltage();
+  pcf8574_retry();
   switch (s_sensorsState.lowCurrentValue) {
   case F_COOLANT_TEMP:
     setGlobalValue(F_COOLANT_TEMP, readCoolantTemp());
@@ -655,11 +716,9 @@ void readMediumValues(void) {
   case F_FUEL:
     setGlobalValue(F_FUEL, readFuel());
     break;
-#ifndef VP37
-  case F_VOLTS:
-    setGlobalValue(F_VOLTS, getSystemSupplyVoltage());
+  default:
+    // Not read on this path, or read on every tick above.
     break;
-#endif
   }
   if (s_sensorsState.lowCurrentValue++ >= F_LAST) {
     s_sensorsState.lowCurrentValue = 0;
@@ -875,6 +934,20 @@ bool pwmChannelReady(unsigned char pin) {
   return sensors_pwmChannel(pin) != NULL;
 }
 
+#ifdef UNIT_TEST
+void pwmReleaseForTest(void) {
+  hal_pwm_freq_channel_t *const channels[] = {&s_sensorsState.pwmVp37,
+                                              &s_sensorsState.pwmTurbo,
+                                              &s_sensorsState.pwmAngle};
+  for (size_t i = 0U; i < COUNTOF(channels); i++) {
+    if (*channels[i] != NULL) {
+      hal_pwm_freq_destroy(*channels[i]);
+      *channels[i] = NULL;
+    }
+  }
+}
+#endif
+
 bool pwmWrite(unsigned char pin, int32_t val) {
   const hal_pwm_freq_channel_t ch = sensors_pwmChannel(pin);
   if (ch != NULL) {
@@ -913,4 +986,10 @@ float getSystemSupplyVoltage(void) {
       JH_HW_NODE_VP37_PIN_SUPPLY_ADC,
       (float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_HIGH_OHMS,
       (float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_LOW_OHMS);
+}
+
+bool supplyAllowsHeating(bool running) {
+  const float threshold =
+      running ? (float)HEATING_VOLTS_OFF : (float)HEATING_VOLTS_ON;
+  return getGlobalValue(F_VOLTS) >= threshold;
 }

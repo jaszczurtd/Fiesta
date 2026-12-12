@@ -459,6 +459,59 @@ void test_pcf8574_read_returns_cleared_bit(void) {
   TEST_ASSERT_FALSE(pcf8574_read(5));
 }
 
+static uint8_t lastExpanderByte(void) {
+  const int frames =
+      hal_mock_i2c_get_write_frame_count_bus(JH_HW_NODE_EXPANDER_BUS_INDEX);
+  uint8_t latch = 0xFFU;
+  TEST_ASSERT_GREATER_THAN_INT(0, frames);
+  TEST_ASSERT_EQUAL_INT(
+      1, hal_mock_i2c_get_write_frame_bus(JH_HW_NODE_EXPANDER_BUS_INDEX,
+                                          frames - 1, &latch, 1));
+  return latch;
+}
+
+void test_pcf8574_read_keeps_a_failed_switch_off_pending(void) {
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, false);
+  TEST_ASSERT_TRUE(pcf8574_init());
+  pcf8574_write(3, true);
+  // The switch-off fails, so the expander keeps driving P3.
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, true);
+  pcf8574_write(3, false);
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, false);
+  // A good read of another pin sees P3 still on; it reports, nothing more.
+  const uint8_t pins[] = {0x08U};
+  hal_mock_i2c_inject_rx_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, pins, 1);
+  TEST_ASSERT_FALSE(pcf8574_read(7));
+  hal_mock_i2c_reset_write_log_bus(JH_HW_NODE_EXPANDER_BUS_INDEX);
+  pcf8574_write(1, true);
+  TEST_ASSERT_EQUAL_HEX8(0x02U, lastExpanderByte());
+}
+
+void test_pcf8574_retry_delivers_a_failed_switch_off(void) {
+  dtcManagerClearAll();
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, false);
+  TEST_ASSERT_TRUE(pcf8574_init());
+  pcf8574_write(3, true);
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, true);
+  pcf8574_write(3, false);
+  TEST_ASSERT_TRUE(pcf8574DtcActive());
+  // Still down: the retry fails again and keeps the code.
+  pcf8574_retry();
+  TEST_ASSERT_TRUE(pcf8574DtcActive());
+
+  hal_mock_i2c_set_busy_bus(JH_HW_NODE_EXPANDER_BUS_INDEX, false);
+  hal_mock_i2c_reset_write_log_bus(JH_HW_NODE_EXPANDER_BUS_INDEX);
+  pcf8574_retry();
+  TEST_ASSERT_EQUAL_INT(
+      1, hal_mock_i2c_get_write_frame_count_bus(JH_HW_NODE_EXPANDER_BUS_INDEX));
+  TEST_ASSERT_EQUAL_HEX8(0x00U, lastExpanderByte());
+  TEST_ASSERT_FALSE(pcf8574DtcActive());
+  // Delivered: nothing more to send.
+  pcf8574_retry();
+  TEST_ASSERT_EQUAL_INT(
+      1, hal_mock_i2c_get_write_frame_count_bus(JH_HW_NODE_EXPANDER_BUS_INDEX));
+}
+
 void test_pcf8574_read_invalid_pin_returns_false(void) {
   // Invalid pin must short-circuit without touching the bus.
   hal_mock_i2c_set_busy(false);
@@ -536,6 +589,32 @@ void test_readHighValues_does_not_touch_medium_rate_fields(void) {
   TEST_ASSERT_EQUAL_FLOAT(33.0f, getGlobalValue(F_INTAKE_TEMP));
   TEST_ASSERT_EQUAL_FLOAT(512.0f, getGlobalValue(F_FUEL));
   TEST_ASSERT_EQUAL_FLOAT(13.8f, getGlobalValue(F_VOLTS));
+}
+
+// ── readMediumValues - supply ────────────────────────────────────────────────
+
+void test_medium_values_read_the_supply_on_every_tick_through_a_filter(void) {
+  // F_VOLTS is the ECU's own divider reading, refreshed on every tick and not
+  // only on the supply's turn among the other values.
+  hal_mock_adc_inject(JH_HW_NODE_VP37_PIN_SUPPLY_ADC, 2600);
+  const float first = getSystemSupplyVoltage();
+  readMediumValues();
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, first, getGlobalValue(F_VOLTS));
+
+  hal_mock_adc_inject(JH_HW_NODE_VP37_PIN_SUPPLY_ADC, 2400);
+  const float second = getSystemSupplyVoltage();
+  const float dt = 0.083f;
+  float expected = first;
+  for (int tick = 0; tick <= F_LAST; ++tick) {
+    hal_mock_advance_millis(83U);
+    readMediumValues();
+    expected += (second - expected) * dt / (SENSORS_SUPPLY_FILTER_S + dt);
+    TEST_ASSERT_FLOAT_WITHIN(0.001f, expected, getGlobalValue(F_VOLTS));
+  }
+  // A tick that comes late weighs its reading by the time that passed.
+  hal_mock_advance_millis(60000U);
+  readMediumValues();
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, second, getGlobalValue(F_VOLTS));
 }
 
 // ── readThrottle - ADC-based mapping ─────────────────────────────────────────
@@ -684,7 +763,10 @@ int main(void) {
   RUN_TEST(test_pcf8574_read_returns_set_bit);
   RUN_TEST(test_pcf8574_read_returns_cleared_bit);
   RUN_TEST(test_pcf8574_read_invalid_pin_returns_false);
+  RUN_TEST(test_pcf8574_read_keeps_a_failed_switch_off_pending);
+  RUN_TEST(test_pcf8574_retry_delivers_a_failed_switch_off);
 
+  RUN_TEST(test_medium_values_read_the_supply_on_every_tick_through_a_filter);
   RUN_TEST(test_readHighValues_refreshes_rpm_from_instance);
   RUN_TEST(test_readHighValues_does_not_touch_medium_rate_fields);
   RUN_TEST(

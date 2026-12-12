@@ -11,7 +11,7 @@
 		(company "Marcin Kielesiński PROFI-SOFT")
 	)
 	(lib_symbols
-		(symbol "Adjustometer:Adjustometer_Module_Rev1_3"
+		(symbol "Adjustometer:Adjustometer_Module_Rev1_4"
 			(pin_names
 				(offset 1.016)
 			)
@@ -26,7 +26,7 @@
 					)
 				)
 			)
-			(property "Value" "Adjustometer_Module_Rev1_3"
+			(property "Value" "Adjustometer_Module_Rev1_4"
 				(at 0 -15.24 0)
 				(effects
 					(font
@@ -34,7 +34,7 @@
 					)
 				)
 			)
-			(property "Footprint" "Adjustometer:Adjustometer_Module_45x36mm_Rev1_3"
+			(property "Footprint" "Adjustometer:Adjustometer_Module_45x36mm_Rev1_4"
 				(at 0 0 0)
 				(effects
 					(font
@@ -52,7 +52,7 @@
 					(hide yes)
 				)
 			)
-			(property "Description" "VP37 Adjustometer rev 1.3, 45 x 36 mm carrier, underside headers, 3.3 V I2C"
+			(property "Description" "VP37 Adjustometer rev 1.4, 45 x 36 mm carrier, underside headers, 3.3 V I2C"
 				(at 0 0 0)
 				(effects
 					(font
@@ -70,7 +70,7 @@
 					(hide yes)
 				)
 			)
-			(property "ki_fp_filters" "Adjustometer_Module_45x36mm_Rev1_3"
+			(property "ki_fp_filters" "Adjustometer_Module_45x36mm_Rev1_4"
 				(at 0 0 0)
 				(effects
 					(font
@@ -79,7 +79,7 @@
 					(hide yes)
 				)
 			)
-			(symbol "Adjustometer_Module_Rev1_3_0_1"
+			(symbol "Adjustometer_Module_Rev1_4_0_1"
 				(rectangle
 					(start -15.24 12.7)
 					(end 15.24 -12.7)
@@ -92,7 +92,7 @@
 					)
 				)
 			)
-			(symbol "Adjustometer_Module_Rev1_3_1_1"
+			(symbol "Adjustometer_Module_Rev1_4_1_1"
 				(pin passive line
 					(at -20.32 10.16 0)
 					(length 5.08)
@@ -114,7 +114,7 @@
 				(pin passive line
 					(at -20.32 5.08 0)
 					(length 5.08)
-					(name "SENSOR_B"
+					(name "SENSOR_C"
 						(effects
 							(font
 								(size 1.27 1.27)
@@ -129,10 +129,10 @@
 						)
 					)
 				)
-				(pin power_in line
+				(pin passive line
 					(at -20.32 0 0)
 					(length 5.08)
-					(name "GND"
+					(name "SENSOR_B"
 						(effects
 							(font
 								(size 1.27 1.27)
@@ -14147,6 +14147,16 @@
 		)
 		(uuid "8067c644-51e5-4fd8-885e-05da75ffcc99")
 	)
+	(text "79\n"
+		(exclude_from_sim no)
+		(at 56.388 252.984 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+		(uuid "8096d1ec-5057-485e-a8c1-69aa4d59bbc6")
+	)
 	(text "39"
 		(exclude_from_sim no)
 		(at 57.15 80.264 0)
@@ -15407,12 +15417,6 @@
 		(uuid "be08dcef-c228-432b-bced-962a82c75e0a")
 	)
 	(junction
-		(at 40.64 254)
-		(diameter 0)
-		(color 0 0 0 0)
-		(uuid "c3059ca2-94bf-4e3f-ace0-2c8bf39f3a81")
-	)
-	(junction
 		(at 382.27 41.91)
 		(diameter 0)
 		(color 0 0 0 0)
@@ -15841,10 +15845,6 @@
 	(no_connect
 		(at 181.61 92.71)
 		(uuid "ca95a25b-22ba-4329-ab1e-4e9749fcbfc2")
-	)
-	(no_connect
-		(at 535.94 166.37)
-		(uuid "cfc105fe-6188-46e1-8f13-e097775a05a9")
 	)
 	(no_connect
 		(at 535.94 163.83)
@@ -17166,6 +17166,16 @@
 	)
 	(wire
 		(pts
+			(xy 113.03 222.25) (xy 139.7 222.25)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "2d7f465a-ef4d-4ac1-b470-5150a5a84c15")
+	)
+	(wire
+		(pts
 			(xy 374.65 105.41) (xy 334.01 105.41)
 		)
 		(stroke
@@ -17653,6 +17663,16 @@
 			(type default)
 		)
 		(uuid "434b4b8c-7e63-48e4-b49d-a2ba5408627b")
+	)
+	(wire
+		(pts
+			(xy 36.83 254) (xy 113.03 254)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "43864369-1828-468e-b5ed-d6aca3b803c2")
 	)
 	(wire
 		(pts
@@ -19126,7 +19146,7 @@
 	)
 	(wire
 		(pts
-			(xy 40.64 251.46) (xy 40.64 254)
+			(xy 46.99 251.46) (xy 46.99 262.89)
 		)
 		(stroke
 			(width 0)
@@ -20866,6 +20886,16 @@
 	)
 	(wire
 		(pts
+			(xy 113.03 222.25) (xy 113.03 254)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "bf15c4b3-b87c-4e22-bdf8-697367ad90f0")
+	)
+	(wire
+		(pts
 			(xy 118.11 208.28) (xy 109.22 208.28)
 		)
 		(stroke
@@ -21486,16 +21516,6 @@
 	)
 	(wire
 		(pts
-			(xy 40.64 254) (xy 40.64 265.43)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "d6a7e7cd-579a-4f2e-8add-e6c187d96f36")
-	)
-	(wire
-		(pts
 			(xy 293.37 242.57) (xy 293.37 247.65)
 		)
 		(stroke
@@ -22096,7 +22116,7 @@
 	)
 	(wire
 		(pts
-			(xy 36.83 251.46) (xy 40.64 251.46)
+			(xy 36.83 251.46) (xy 46.99 251.46)
 		)
 		(stroke
 			(width 0)
@@ -22286,6 +22306,16 @@
 	)
 	(wire
 		(pts
+			(xy 535.94 166.37) (xy 539.75 166.37)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "f6aa02fe-993c-4d96-b8a3-df344da82f60")
+	)
+	(wire
+		(pts
 			(xy 142.24 182.88) (xy 132.08 182.88)
 		)
 		(stroke
@@ -22383,16 +22413,6 @@
 			(type default)
 		)
 		(uuid "fabf34b8-6394-4922-b105-db87b66cbf83")
-	)
-	(wire
-		(pts
-			(xy 36.83 254) (xy 40.64 254)
-		)
-		(stroke
-			(width 0)
-			(type default)
-		)
-		(uuid "fb4e6a98-870b-4dbe-8d57-200558e59169")
 	)
 	(wire
 		(pts
@@ -22504,16 +22524,6 @@
 		)
 		(uuid "00118db8-395c-45f4-9af7-4d89430d392c")
 	)
-	(label "GND"
-		(at 36.83 254 0)
-		(effects
-			(font
-				(size 0.9 0.9)
-			)
-			(justify left bottom)
-		)
-		(uuid "02b0b8dc-eaa4-481c-9fcd-74f60db82206")
-	)
 	(label "EECV_19"
 		(at 59.69 198.12 0)
 		(effects
@@ -22583,6 +22593,16 @@
 			(justify left bottom)
 		)
 		(uuid "1287dfdd-1a1f-4c40-a663-080647e422fb")
+	)
+	(label "EECV_79"
+		(at 59.69 254 0)
+		(effects
+			(font
+				(size 0.9 0.9)
+			)
+			(justify left bottom)
+		)
+		(uuid "1728c616-f8e4-4419-b5a3-ac853eff2a9e")
 	)
 	(label "EECV_55"
 		(at 539.75 105.41 0)
@@ -22733,6 +22753,16 @@
 			(justify left bottom)
 		)
 		(uuid "3be44d59-9f60-4504-b25b-f3a00a0bfb49")
+	)
+	(label "EECV_79"
+		(at 36.83 254 0)
+		(effects
+			(font
+				(size 0.9 0.9)
+			)
+			(justify left bottom)
+		)
+		(uuid "3c2b5222-07c6-4829-9756-1d039d09e1fa")
 	)
 	(label "EECV_39"
 		(at 59.69 78.74 0)
@@ -22933,6 +22963,16 @@
 			(justify left bottom)
 		)
 		(uuid "78d76df9-25a5-4f0c-bfcf-c5c36caede37")
+	)
+	(label "EECV_79"
+		(at 539.75 166.37 0)
+		(effects
+			(font
+				(size 0.9 0.9)
+			)
+			(justify left bottom)
+		)
+		(uuid "7b538976-b10b-4ca1-bb40-1c29892c78a8")
 	)
 	(label "EECV_82"
 		(at 36.83 256.54 0)
@@ -27255,72 +27295,6 @@
 		)
 	)
 	(symbol
-		(lib_id "power:GND")
-		(at 139.7 222.25 270)
-		(unit 1)
-		(exclude_from_sim no)
-		(in_bom yes)
-		(on_board yes)
-		(dnp no)
-		(uuid "537ed102-4e4d-4ee7-855d-26db79158583")
-		(property "Reference" "#PWR01"
-			(at 133.35 222.25 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(hide yes)
-			)
-		)
-		(property "Value" "GND"
-			(at 135.89 222.25 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(hide yes)
-			)
-		)
-		(property "Footprint" ""
-			(at 139.7 222.25 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(hide yes)
-			)
-		)
-		(property "Datasheet" ""
-			(at 139.7 222.25 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(hide yes)
-			)
-		)
-		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
-			(at 139.7 222.25 0)
-			(effects
-				(font
-					(size 1.27 1.27)
-				)
-				(hide yes)
-			)
-		)
-		(pin "1"
-			(uuid "012e81c8-1a8f-4c76-b3d8-37a92165a1b3")
-		)
-		(instances
-			(project "ECU"
-				(path "/42a16386-b871-4bc5-81f0-9fdb5cf5a8a7"
-					(reference "#PWR01")
-					(unit 1)
-				)
-			)
-		)
-	)
-	(symbol
 		(lib_id "Device:R_Small")
 		(at 193.04 133.35 180)
 		(unit 1)
@@ -28791,7 +28765,7 @@
 	)
 	(symbol
 		(lib_id "power:GND")
-		(at 40.64 265.43 0)
+		(at 46.99 262.89 0)
 		(unit 1)
 		(exclude_from_sim no)
 		(in_bom yes)
@@ -28800,7 +28774,7 @@
 		(fields_autoplaced yes)
 		(uuid "68cdba7f-0db2-47dc-bc52-85635f62544b")
 		(property "Reference" "#PWR04"
-			(at 40.64 271.78 0)
+			(at 46.99 269.24 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -28809,7 +28783,7 @@
 			)
 		)
 		(property "Value" "GND"
-			(at 40.64 270.51 0)
+			(at 46.99 267.97 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -28817,7 +28791,7 @@
 			)
 		)
 		(property "Footprint" ""
-			(at 40.64 265.43 0)
+			(at 46.99 262.89 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -28826,7 +28800,7 @@
 			)
 		)
 		(property "Datasheet" ""
-			(at 40.64 265.43 0)
+			(at 46.99 262.89 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -28835,7 +28809,7 @@
 			)
 		)
 		(property "Description" "Power symbol creates a global label with name \"GND\" , ground"
-			(at 40.64 265.43 0)
+			(at 46.99 262.89 0)
 			(effects
 				(font
 					(size 1.27 1.27)
@@ -30188,7 +30162,7 @@
 		)
 	)
 	(symbol
-		(lib_id "Adjustometer:Adjustometer_Module_Rev1_3")
+		(lib_id "Adjustometer:Adjustometer_Module_Rev1_4")
 		(at 160.02 222.25 0)
 		(unit 1)
 		(exclude_from_sim no)
@@ -30205,7 +30179,7 @@
 				)
 			)
 		)
-		(property "Value" "Adjustometer_Module_Rev1_3"
+		(property "Value" "Adjustometer_Module_Rev1_4"
 			(at 160.02 207.01 0)
 			(effects
 				(font
@@ -30213,7 +30187,7 @@
 				)
 			)
 		)
-		(property "Footprint" "Adjustometer:Adjustometer_Module_45x36mm_Rev1_3"
+		(property "Footprint" "Adjustometer:Adjustometer_Module_45x36mm_Rev1_4"
 			(at 160.02 222.25 0)
 			(effects
 				(font
@@ -30231,7 +30205,7 @@
 				(hide yes)
 			)
 		)
-		(property "Description" "VP37 Adjustometer rev 1.3, 45 x 36 mm carrier, underside headers, 3.3 V I2C"
+		(property "Description" "VP37 Adjustometer rev 1.4, 45 x 36 mm carrier, underside headers, 3.3 V I2C"
 			(at 160.02 222.25 0)
 			(effects
 				(font

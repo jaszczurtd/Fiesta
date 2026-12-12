@@ -15,6 +15,15 @@ endfunction()
 add_ecu_test(test_glowPlugs)
 add_ecu_test(test_ecu_params)
 add_ecu_test(test_ecuPersistence)
+add_executable(test_ecu_persistence_control test_ecu_persistence_control.c
+    ../../common/tests/hal_mock_c_bridge.cpp)
+target_link_libraries(test_ecu_persistence_control PRIVATE ecu_mock)
+if(UNIX AND NOT APPLE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_definitions(test_ecu_persistence_control PRIVATE ECU_TEST_PARK=1)
+    target_link_options(test_ecu_persistence_control PRIVATE
+        "-Wl,--wrap=vp37AdapterWhileParked" "-Wl,--wrap=hal_kv_commit_ex")
+endif()
+add_test(NAME test_ecu_persistence_control COMMAND test_ecu_persistence_control)
 add_ecu_test(test_rtcTime)
 add_ecu_test(test_sc_protocol)
 fiesta_add_sc_session_test_support(test_sc_protocol)
@@ -85,23 +94,14 @@ foreach(fuel_variant IN ITEMS normal bench)
     add_test(NAME test_fuel_temperature_${fuel_variant}
         COMMAND test_fuel_temperature_${fuel_variant})
 endforeach()
-# The signed position axis and the limits that follow the fuel temperature;
-# the second binary compiles the VP37 units with that correction switched off.
-foreach(axis_variant IN ITEMS ft_on ft_off)
-    add_executable(test_vp37_position_axis_${axis_variant}
-        ${VP37_SOURCE_DIR}/tests/test_vp37_position_axis.c
-        ../../common/tests/hal_mock_c_bridge.cpp ${ECU_VP37_SOURCES})
-    target_compile_definitions(test_vp37_position_axis_${axis_variant}
-        PRIVATE ECU_FUNCTIONAL_TESTS_ENABLED=1)
-    if(axis_variant STREQUAL "ft_off")
-        target_compile_definitions(test_vp37_position_axis_${axis_variant}
-            PRIVATE VP37_LIMIT_FT_CORRECTION_ENABLED=0)
-    endif()
-    target_link_libraries(test_vp37_position_axis_${axis_variant}
-        PRIVATE ecu_mock)
-    add_test(NAME test_vp37_position_axis_${axis_variant}
-        COMMAND test_vp37_position_axis_${axis_variant})
-endforeach()
+# The signed position axis and the calibration reference.
+add_executable(test_vp37_position_axis
+    ${VP37_SOURCE_DIR}/tests/test_vp37_position_axis.c
+    ../../common/tests/hal_mock_c_bridge.cpp ${ECU_VP37_SOURCES})
+target_compile_definitions(test_vp37_position_axis
+    PRIVATE ECU_FUNCTIONAL_TESTS_ENABLED=1)
+target_link_libraries(test_vp37_position_axis PRIVATE ecu_mock)
+add_test(NAME test_vp37_position_axis COMMAND test_vp37_position_axis)
 # The snapshot with its telemetry part, copied while another thread publishes.
 add_executable(test_vp37_snapshot
     ${VP37_SOURCE_DIR}/tests/test_vp37_snapshot.cpp ${ECU_VP37_SOURCES})
@@ -110,6 +110,12 @@ target_link_libraries(test_vp37_snapshot PRIVATE ecu_mock)
 add_test(NAME test_vp37_snapshot COMMAND test_vp37_snapshot)
 # Publications from inside the reader's poll delay make the wait deterministic.
 if(UNIX AND NOT APPLE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    add_executable(test_vp37_parked_flash test_vp37_parked_flash.c
+        ../../common/tests/hal_mock_c_bridge.cpp)
+    target_link_libraries(test_vp37_parked_flash PRIVATE ecu_mock)
+    target_link_options(test_vp37_parked_flash PRIVATE "-Wl,--wrap=hal_delay_us"
+        "-Wl,--wrap=hal_i2c_write_byte_bus_ex" "-Wl,--wrap=hal_i2c_read_byte_bus_ex")
+    add_test(NAME test_vp37_parked_flash COMMAND test_vp37_parked_flash)
     target_compile_definitions(test_vp37_snapshot PRIVATE VP37_TEST_DELAY_HOOK=1)
     target_link_options(test_vp37_snapshot PRIVATE "-Wl,--wrap=hal_delay_us")
     # The same tests under ThreadSanitizer: the cores share the publication
@@ -173,7 +179,8 @@ if(UNIX AND NOT APPLE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     foreach(runner test_tests_registry test_tests_registry_no_interlock)
         target_compile_definitions(${runner} PRIVATE ECU_TEST_CLOCK_INTERLEAVING=1)
         target_link_options(${runner} PRIVATE
-            "-Wl,--wrap=hal_millis" "-Wl,--wrap=testsWorkersManualStep")
+            "-Wl,--wrap=hal_millis" "-Wl,--wrap=testsWorkersManualStep"
+            "-Wl,--wrap=vp37AdapterExecuteParked")
     endforeach()
 endif()
 # The release at zero demand is a build option; this binary compiles the VP37

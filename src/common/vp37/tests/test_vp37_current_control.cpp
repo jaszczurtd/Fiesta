@@ -18,7 +18,6 @@ void setUp(void) {
   s_pump.currentControl.enabled = true;
   s_pump.thermal.observationEnabled = true;
   s_pump.scan.running = true;
-  s_pump.supply.localScale = 1.034f;
   s_pump.output.finalPWM = kDeliveredPwm;
   s_pump.demand.requestedPercent = 60.0f;
   s_pump.demand.desiredPosition = 5000.0f;
@@ -27,8 +26,10 @@ void setUp(void) {
 
 void tearDown(void) { (void)VP37_currentScanStop(); }
 
-static float referenceAmps(float nominal, float scale) {
-  return nominal * 12.0f / (2047.0f * 1.2f * scale);
+// The map translates to amps at the nominal 12 V through the 1.2 Ohm drive
+// reference.
+static float referenceAmps(float nominal) {
+  return nominal * 12.0f / (2047.0f * 1.2f);
 }
 
 static void capture(uint32_t latchedUs, float amps,
@@ -61,11 +62,10 @@ static void record(uint32_t writtenUs, float nominal = kNominalPwm,
 }
 
 void test_current_control_uses_the_command_latched_before_the_on_phase(void) {
-  const float expectedAmps = referenceAmps(kNominalPwm, 1.034f);
+  const float expectedAmps = referenceAmps(kNominalPwm);
   record(98500U);
   // This write is before the ON rise, but after its preceding hardware wrap.
   // It therefore cannot have produced the observed current pulse.
-  s_pump.supply.localScale = 0.95f;
   record(104000U, 1100.0f, 920);
   capture(100000U, expectedAmps - 0.25f);
   // A duty change can alter rise-to-rise duty without changing this pulse's
@@ -83,9 +83,9 @@ void test_current_control_uses_the_command_latched_before_the_on_phase(void) {
                            s_pump.currentControl.sampleAgeUs);
 }
 
-void test_current_control_preserves_the_baseline_voltage_scale(void) {
+void test_current_control_target_uses_the_nominal_supply(void) {
   record(98500U);
-  capture(100000U, referenceAmps(kNominalPwm, 1.034f));
+  capture(100000U, referenceAmps(kNominalPwm));
   updateAt(112000U);
   TEST_ASSERT_TRUE(s_pump.currentControl.active);
   TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, s_pump.currentControl.requestedPwm);
@@ -125,7 +125,7 @@ void test_current_control_rejects_missing_or_mismatched_command_history(void) {
 
 void test_current_control_repeated_capture_does_not_recompute_the_error(void) {
   record(98500U);
-  capture(100000U, referenceAmps(kNominalPwm, 1.034f) - 0.3f);
+  capture(100000U, referenceAmps(kNominalPwm) - 0.3f);
   updateAt(112000U);
   const float requested = s_pump.currentControl.requestedPwm;
   TEST_ASSERT_GREATER_THAN_FLOAT(10.0f, requested);
@@ -225,7 +225,7 @@ void test_current_control_rest_clears_trim_and_history_immediately(void) {
 void test_current_control_handles_clock_wrap_and_expired_ring_history(void) {
   const uint32_t rise = UINT32_MAX - 4000U;
   record(rise - 1500U);
-  capture(rise, referenceAmps(kNominalPwm, 1.034f));
+  capture(rise, referenceAmps(kNominalPwm));
   updateAt(rise + 12000U);
   TEST_ASSERT_TRUE(s_pump.currentControl.active);
   TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, s_pump.currentControl.correctionPwm);
@@ -295,12 +295,9 @@ static SimulationResult simulateCurrentLoop(bool enabled,
                                             float inductance) {
   setUp();
   s_pump.currentControl.enabled = enabled;
-  s_pump.supply.localScale = 1.0f;
-  s_pump.supply.localReady = true;
   s_pump.supply.ready = true;
   s_pump.supply.heldVolts = 12.0f;
   s_pump.supply.localVolts = 12.0f;
-  s_pump.supply.lastVolts = 12.0f;
   s_pump.supply.cycleEnabled = true;
   hal_mock_adc_inject(JH_HW_NODE_VP37_PIN_SHUNT_ADC, 0);
   VP37_currentSenseInit();
@@ -452,7 +449,7 @@ void test_current_control_identical_wrap_rewrites_keep_known_reference(void) {
       capture(origin, 3.0f);
       updateAt(origin + 12000U);
       TEST_ASSERT_TRUE(s_pump.currentControl.active);
-      TEST_ASSERT_FLOAT_WITHIN(0.0001f, referenceAmps(kNominalPwm, 1.034f),
+      TEST_ASSERT_FLOAT_WITHIN(0.0001f, referenceAmps(kNominalPwm),
                                s_pump.currentControl.sampleTargetAmps);
     }
   }
@@ -467,21 +464,17 @@ void test_current_control_same_reference_wrap_uses_observed_duty(void) {
     capture(100000U, 3.0f, 710);
     updateAt(112000U);
     TEST_ASSERT_TRUE(s_pump.currentControl.active);
-    TEST_ASSERT_FLOAT_WITHIN(0.0001f, referenceAmps(kNominalPwm, 1.034f),
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f, referenceAmps(kNominalPwm),
                              s_pump.currentControl.sampleTargetAmps);
   }
 }
 
 void test_current_control_wrap_keeps_reference_and_qualification_guards(void) {
-  for (uint32_t field = 0U; field < 3U; field++) {
+  for (uint32_t field = 0U; field < 2U; field++) {
     VP37_resetCurrentControl(&s_pump);
-    s_pump.supply.localScale = 1.034f;
     record(97000U);
-    if (field == 1U) {
-      s_pump.supply.localScale = 1.02f;
-    }
     record(100000U, field == 0U ? 821.0f : kNominalPwm);
-    if (field == 2U) {
+    if (field == 1U) {
       s_pump.currentControl.history[1U].driveSettled = true;
     }
     capture(100000U, 3.0f);
@@ -496,7 +489,7 @@ int main(void) {
   RUN_TEST(test_current_control_same_reference_wrap_uses_observed_duty);
   RUN_TEST(test_current_control_wrap_keeps_reference_and_qualification_guards);
   RUN_TEST(test_current_control_uses_the_command_latched_before_the_on_phase);
-  RUN_TEST(test_current_control_preserves_the_baseline_voltage_scale);
+  RUN_TEST(test_current_control_target_uses_the_nominal_supply);
   RUN_TEST(test_current_control_rejects_writes_ambiguous_at_pwm_wrap);
   RUN_TEST(test_current_control_rejects_missing_or_mismatched_command_history);
   RUN_TEST(test_current_control_repeated_capture_does_not_recompute_the_error);

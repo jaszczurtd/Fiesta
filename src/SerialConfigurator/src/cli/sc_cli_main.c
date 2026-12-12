@@ -91,6 +91,8 @@ static void print_usage(const char *program_name) {
   fprintf(stderr,
           "  %s vp37-cal-run [--module <name>] [--uid <hex>] [--port <path>]\n",
           program_name);
+  fprintf(stderr, "    Forced VP37 calibration closes the stop valve to stop "
+                  "a running engine before the sweeps.\n");
 }
 
 static int run_command(int argc, char *argv[]) {

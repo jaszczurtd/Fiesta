@@ -266,53 +266,66 @@ SC_VP37_CAL_RUN    -> SC_OK VP37_CAL_RUN
 
 - **Stan.** `calibrating`, gdy ECU mierzy skok, czeka na powtórzenie próby
   albo przyjęło `SC_VP37_CAL_RUN` i jeszcze go nie skończyło. `ready`, gdy
-  pompa pracuje ze skalibrowanym skokiem. `stopped`, gdy kalibracja się
-  poddała i napęd nastawnika pozostaje wyłączony.
+  nastawnik jest gotowy do pracy ze skalibrowanym skokiem. `stopped`, gdy
+  napęd nastawnika jest wyłączony, także po zatrzymaniu w trakcie pracy.
 - **Wynik.** Wynik ostatniej próby: `none` przed pierwszą, potem `ok`,
   `already` (pompa była już skalibrowana), `baseline` (baseline
   Adjustometera nie był gotowy), `pid` (regulator położenia nie wystartował),
-  `failed` (przejazdy nie dały zgodnego skoku), `interrupted` (próbę przerwała
-  blokada obrotów silnika, napęd albo błędny odczyt) lub `output` (brak wyjść
-  nastawnika). `attempts` liczy próby bieżącego przebiegu.
+  `failed` (przejazdy nie dały zgodnego skoku), `interrupted` (próbę przerwały
+  obroty na końcu wymuszonego przebiegu, kontrola zaworu stop, napęd albo
+  błędny odczyt) lub `output` (brak wyjść nastawnika). `attempts` liczy próby bieżącego przebiegu.
 - **Zapisana referencja.** `stored=1`, dopóki flash przechowuje referencję
-  dla następnego startu.
+  dla następnego startu. Po nieudanym zapisie może to być referencja
+  z wcześniejszego przebiegu.
 - **Skok w użyciu.** `source` mówi, skąd pochodzi używany skok: `measured`
   z jednego przejazdu bez użytecznej temperatury paliwa, `learned` ze
-  zgodnych przejazdów (`stored` pokazuje, czy trafił do flasha), `reused`
-  z zapisanej referencji albo `none`, gdy pompa nie pracuje ze skokiem. Przy
-  skoku odpowiedź zawiera `min`, `mid` i `max`, czyli częstotliwości
-  Adjustometera poniżej jego baseline, w Hz, ze znakiem. Przy `learned` lub
-  `reused` dodaje też referencję: częstotliwości Adjustometera `rest` i `top`,
-  zmierzone przez przejazdy w spoczynku i przy pełnym skoku, w Hz, oraz
+  zgodnych przejazdów, `reused` z zapisanej referencji albo `none`, gdy
+  pompa nie pracuje ze skokiem. Przy
+  skoku odpowiedź zawiera `min`, `mid` i `max` na skali czujnika: odczyt
+  Adjustometera poniżej jego baseline, ze znakiem. Regulacja pracuje na skoku
+  między nimi, od 0 do 8192 jednostek skoku. Przy `learned` lub `reused`
+  dodaje też referencję: wartości Adjustometera `rest` i `top`, zmierzone
+  przez przejazdy w spoczynku i przy pełnym skoku, oraz
   temperaturę paliwa `ft_x10` w dziesiątych częściach stopnia Celsjusza. Host
   pomija nieznane klucze.
 
-`SC_VP37_CAL_CLEAR` usuwa zapisaną referencję. Pompa zachowuje skok, z którym
-pracuje, a następny start zmierzy nowy. `SC_VP37_CAL_RUN` od razu uruchamia
-pełną kalibrację. Pomija zapisaną referencję i zapisuje nową, gdy tylko dwa
-przejazdy się zgadzają. Przebieg, który nie uda się wcześniej, zostawia we
-flashu starą referencję; ten, który zatrzymają sprawdzenia po zapisie, np.
-impuls z Halla albo nieświeże sprzężenie, zachowuje nową. Na czas przebiegu
-ECU zatrzymuje pompę, a potem uruchamia ją z nowym skokiem. Gdy przebieg się
-podda, napęd pozostaje wyłączony do następnej wymuszonej kalibracji albo
-startu.
+`SC_VP37_CAL_CLEAR` usuwa tylko referencję z flasha. Pompa zachowuje
+bieżący skok, a następny start zmierzy nowy. Przy nieruchomym wale, zerowej
+żądanej dawce i zerowym PWM nastawnika ECU może na czas zapisu flash zamknąć
+zawór stop. Przed wznowieniem sterowania ponownie sprawdza warunki pracy.
+
+`SC_VP37_CAL_RUN` zleca pełną kalibrację. Przed pierwszym przejazdem ECU
+zamyka zawór stop, żeby zgasić pracujący silnik, i sprawdza, czy odczyt
+wyjścia potwierdza zamknięcie. Wał może jeszcze obracać się siłą rozpędu.
+Zawór pozostaje zamknięty przez wszystkie przejazdy. ECU pomija zapisaną
+referencję i próbuje zapisać nową po dwóch zgodnych pomiarach. Gdy wał się
+obraca, flash zachowuje poprzednią zawartość. Błąd po udanym zapisie
+pozostawia we flashu nową referencję.
+
+Jeśli wał nadal obraca się na końcu wymuszonej próby, ECU zgłasza
+`state=calibrating result=interrupted` podczas oczekiwania na powtórkę.
+Zawór stop pozostaje zamknięty, a PWM nastawnika wynosi zero. ECU ponawia
+pomiar, gdy upłynie 500 ms bez zbocza z czujnika Halla oraz odstęp między
+próbami. Po udanym wymuszonym przebiegu otwiera zawór przy nieruchomym wale.
+Zwykła kalibracja startowa dopuszcza pracę rozrusznika. Po wyczerpaniu prób
+napęd pozostaje wyłączony do następnej wymuszonej kalibracji albo startu.
 
 Kalibracja działa na rdzeniu, który obsługuje konfigurator, więc ECU nie
 odpowiada, dopóki trwa próba: około 1,5 s, do około 12 s, gdy przejazdy
 trafią na limity czasu, i do 8 s dłużej, gdy Adjustometer nie ma baseline.
-Przebieg robi najwyżej trzy próby w odstępach sekundy, nie licząc przerwanych
-przez blokadę obrotów. Host utrzymuje sesję,
-toleruje w tym czasie przekroczenia czasu i odpytuje `SC_VP37_CAL_STATUS`,
+Przebieg obejmuje najwyżej trzy próby w odstępach co najmniej sekundy.
+Host utrzymuje sesję, toleruje w tym czasie przekroczenia czasu i odpytuje `SC_VP37_CAL_STATUS`,
 dopóki `state` nie przestanie być `calibrating`.
 
-Obie akcje wymagają uwierzytelnionej sesji i stojącego silnika: 500 ms bez
-zbocza z czujnika Halla. Odmowy:
+Oba polecenia wymagają uwierzytelnienia. ECU może odmówić ich wykonania.
 
-- `SC_NOT_READY ENGINE_RUNNING`: silnik się obraca.
-- `SC_NOT_READY BUSY` (tylko `SC_VP37_CAL_RUN`): kalibracja już trwa albo
-  czeka na powtórzenie, lub działa test funkcjonalny.
-- `SC_NOT_READY STORAGE_FAILED` (tylko `SC_VP37_CAL_CLEAR`): zapis flash się
-  nie udał.
+- `SC_NOT_READY BUSY` dla `SC_VP37_CAL_CLEAR`, gdy wał się obraca,
+  żądana dawka lub PWM nastawnika jest większe od zera albo trwa kalibracja
+  lub test funkcjonalny. Referencja pozostaje we flashu.
+- `SC_NOT_READY BUSY` dla `SC_VP37_CAL_RUN`, gdy kalibracja trwa lub czeka
+  na powtórzenie albo trwa test funkcjonalny.
+- `SC_NOT_READY STORAGE_FAILED` dla `SC_VP37_CAL_CLEAR`, gdy zapis flash
+  się nie uda.
 
 W czasie kalibracji ECU odrzuca testy funkcjonalne odpowiedzią
 `SC_NOT_READY BUSY`, a polecenia testów w konsoli stanowiska komunikatem.

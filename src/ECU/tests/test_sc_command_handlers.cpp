@@ -853,10 +853,6 @@ void test_vp37_cal_actions_require_authentication_and_map_refusals(void) {
   TEST_ASSERT_EQUAL_INT(HAL_OK, sendText(fixture, SC_CMD_VP37_CAL_CLEAR,
                                          nullptr, true, body, sizeof(body)));
   TEST_ASSERT_EQUAL_STRING("SC_OK VP37_CAL_CLEAR", body);
-  s_cal.clear_status = HAL_EPERM;
-  TEST_ASSERT_EQUAL_INT(HAL_EPERM, sendText(fixture, SC_CMD_VP37_CAL_CLEAR,
-                                            nullptr, true, body, sizeof(body)));
-  TEST_ASSERT_EQUAL_STRING("SC_NOT_READY ENGINE_RUNNING", body);
   s_cal.clear_status = HAL_EIO;
   TEST_ASSERT_EQUAL_INT(HAL_EIO, sendText(fixture, SC_CMD_VP37_CAL_CLEAR,
                                           nullptr, true, body, sizeof(body)));
@@ -864,7 +860,7 @@ void test_vp37_cal_actions_require_authentication_and_map_refusals(void) {
   TEST_ASSERT_EQUAL_INT(HAL_EINVAL, sendText(fixture, SC_CMD_VP37_CAL_CLEAR,
                                              "all", true, body, sizeof(body)));
   TEST_ASSERT_EQUAL_STRING("SC_UNKNOWN_CMD", body);
-  TEST_ASSERT_EQUAL_UINT(3u, s_cal.clear_calls);
+  TEST_ASSERT_EQUAL_UINT(2u, s_cal.clear_calls);
 
   TEST_ASSERT_EQUAL_INT(HAL_OK, sendText(fixture, SC_CMD_VP37_CAL_RUN, nullptr,
                                          true, body, sizeof(body)));
@@ -873,11 +869,7 @@ void test_vp37_cal_actions_require_authentication_and_map_refusals(void) {
   TEST_ASSERT_EQUAL_INT(HAL_EBUSY, sendText(fixture, SC_CMD_VP37_CAL_RUN,
                                             nullptr, true, body, sizeof(body)));
   TEST_ASSERT_EQUAL_STRING("SC_NOT_READY BUSY", body);
-  s_cal.run_status = HAL_EPERM;
-  TEST_ASSERT_EQUAL_INT(HAL_EPERM, sendText(fixture, SC_CMD_VP37_CAL_RUN,
-                                            nullptr, true, body, sizeof(body)));
-  TEST_ASSERT_EQUAL_STRING("SC_NOT_READY ENGINE_RUNNING", body);
-  TEST_ASSERT_EQUAL_UINT(3u, s_cal.run_calls);
+  TEST_ASSERT_EQUAL_UINT(2u, s_cal.run_calls);
   stopTestService(&fixture);
 }
 

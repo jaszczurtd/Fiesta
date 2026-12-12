@@ -22,24 +22,22 @@ void engineHeater_heater(engineHeater *self, bool enable, int32_t level) {
 
 void engineHeater_process(engineHeater *self) {
   float coolant = getGlobalValue(F_COOLANT_TEMP);
-  float volts = getGlobalValue(F_VOLTS);
   int32_t engineRPM = (int32_t)getGlobalValue(F_RPM);
   const int16_t heaterStop = ecuParamsHeaterStop();
 
-  if (coolant > heaterStop || engineFan_isFanEnabled(getFanInstance()) ||
-      glowPlugs_isGlowPlugsHeating(getGlowPlugsInstance()) ||
-      volts < MINIMUM_VOLTS_AMOUNT || engineRPM < RPM_MIN) {
-    self->heaterLoEnabled = false;
-    self->heaterHiEnabled = false;
-  } else {
-
-    if (coolant <= (float)heaterStop / 1.5f) {
-      self->heaterLoEnabled = self->heaterHiEnabled = true;
-    } else {
-      self->heaterLoEnabled = true;
-      self->heaterHiEnabled = false;
-    }
+  bool wantLo = false;
+  bool wantHi = false;
+  if (!(coolant > heaterStop || engineFan_isFanEnabled(getFanInstance()) ||
+        glowPlugs_isGlowPlugsHeating(getGlowPlugsInstance()) ||
+        engineRPM < RPM_MIN)) {
+    wantLo = true;
+    wantHi = coolant <= (float)heaterStop / 1.5f;
   }
+  // Each relay on its own: one that heats keeps going down to
+  // HEATING_VOLTS_OFF, one that is off starts only from HEATING_VOLTS_ON,
+  // also while the other one already heats.
+  self->heaterLoEnabled = wantLo && supplyAllowsHeating(self->heaterLoEnabled);
+  self->heaterHiEnabled = wantHi && supplyAllowsHeating(self->heaterHiEnabled);
 
   if (self->lastHeaterHiEnabled != self->heaterHiEnabled) {
     engineHeater_heater(self, self->heaterHiEnabled,

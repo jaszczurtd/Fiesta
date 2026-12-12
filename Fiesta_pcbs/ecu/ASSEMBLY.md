@@ -6,7 +6,7 @@ Open `ECU/ECU.kicad_pro` in KiCad 9. The project contains the ECU schematic and
 its two-layer PCB for the Ford EEC-V housing. Relative library paths include
 the shared Adjustometer module library. The current [parts list](ECU/ECU-bom.csv)
 and [placement table](ECU/ECU-assembly.csv) cover 127 schematic components.
-The board also carries six plated chassis contacts.
+The board also carries seven plated chassis contacts.
 
 The [schematic preview](ECU/ECU.pdf), [top view](ECU/ECU-top.png),
 [bottom view](ECU/ECU-bottom.png), [angled view](ECU/ECU-3d.png),
@@ -54,7 +54,7 @@ for a housing fit check with the revised U8 position and chassis holes.
 | D37 1N4728A, 3.3 V | DO-41 THT, vertical, cathode up; 2.54 mm pitch, 1.10 mm finished holes |
 | D25 MBR20100CTG | One TO-220-3 package; units A/B share cathode pin 2 |
 | A1 MCU | Pico-compatible module on two 1×20 THT headers/sockets |
-| U9 Adjustometer | Shared module footprint, revision 1.3 |
+| U9 Adjustometer | Shared module footprint, revision 1.4 |
 | F1, 10 A | External harness fuse shown as a wiring callout; no PCB footprint |
 | J32 OBD-II | External socket; excluded from PCB and PCB BOM |
 | U7/U8 MCP2515 + TJA1050 | Plug-in modules, components up; headers fitted underneath |
@@ -167,7 +167,7 @@ Layer transitions use groups of 1 mm / 0.5 mm vias, with six or eight vias at
 the relevant transitions. Q16 has a short 1 mm fan-out into its six-via row
 between the main power trunks. A single signal via is not a substitute. Critical
 tracks are locked; custom DRC rules protect the connector escape widths and
-separation of SENSOR_A/B from the Q20/Q16 current nets.
+separation of the three sensor nets from the Q20/Q16 current nets.
 
 Signal tracks use 0.25-0.3 mm and low-voltage supplies use 0.45-0.6 mm.
 The other actuator outputs use 0.45-1.2 mm, depending on the available routing
@@ -179,10 +179,12 @@ separately to the R1 terminal pad. The resistor's two connecting wires still
 contribute their resistance to the measurement; this is not a four-wire shunt connection.
 ERC and DRC do not establish supply, reset or thermal behaviour.
 
-U9 is beside J50 pins 81/82. SENSOR_A/B have short front-layer routes with a
-continuous GND guard between them, joined to the ground plane by stitching vias
-and to U9 ground. Outside the immediate connector escape, the other actuator
-routes also stay at least 3 mm from the sensor pair on either layer. The fixed
+U9 is beside J50 pins 79, 81 and 82. SENSOR_A (pin 81) and SENSOR_C, the coil
+common (pin 82), have short front-layer routes with a continuous GND guard
+between them, joined to the ground plane by stitching vias and to U9 ground.
+SENSOR_B runs from J50 pin 79 to U9 pin 3 on the back layer, crossing under
+the pair where the guard stays on the front only. Outside the immediate connector escape, the other actuator routes also
+stay at least 3 mm from the three sensor nets on either layer. The fixed
 neighbouring connector pads limit separation within that escape. The high-current
 returns have their own wide paths.
 
@@ -190,11 +192,12 @@ The front silkscreen identifies the project and author in two lines above the
 ground return near the bottom edge.
 
 Preserve electrical insulation between live TO-220 tabs and the grounded
-housing where required by the part pinout. Six chassis contacts expose GND
+housing where required by the part pinout. Seven chassis contacts expose GND
 copper on both PCB faces, nominally Ø9.75 mm around unchanged plated Ø4.75 mm
 holes. H3 is clipped by 0.405 mm at the left edge and 0.025 mm at the bottom;
 H4 is clipped by 0.025 mm at the bottom. H5 retains its original 0.055 mm
-flat on the left of the contact. The two middle holes are now at
+flat on the left of the contact. H7 is a full round contact at
+(78.74, 178.34) mm, joined to the wide ground run along the bottom edge. The two middle holes are now at
 (33.45, 105.59) mm for H5 and (153.47, 105.59) mm for H6 in KiCad board
 coordinates. Both moved inward by 5.00 mm. The mask openings follow the
 contact shapes on both sides.

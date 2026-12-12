@@ -56,9 +56,14 @@ DEBUG_PROFILES = {
              "Project: Build (Debug) rp2040-zero variant: PCF8563",
              "target/rp2040.cfg"),
     },
-    "Adjustometer": {"Project: Debug rp2040-zero (RP2040)":
-                     ("rp2040/rp2040-zero", "Project: Build (Debug) rp2040-zero",
-                      "target/rp2040.cfg")},
+    "Adjustometer": {
+        "Project: Debug rp2040-zero (RP2040)":
+            ("rp2040/rp2040-zero", "Project: Build (Debug) rp2040-zero",
+             "target/rp2040.cfg"),
+        "Project: Debug rp2350-zero (RP2350 ARM)":
+            ("rp2350-arm/rp2350-zero", "Project: Build (Debug) rp2350-zero",
+             "target/rp2350.cfg"),
+    },
     "VP37TestBench": {"Project: Debug pico (RP2040)":
                       ("rp2040/pico", "Project: Build (Debug) pico", "target/rp2040.cfg")},
 }
@@ -259,6 +264,8 @@ class StageFromIndexTests(unittest.TestCase):
             relative = name.decode("utf-8")
             if meta.split()[0] == b"160000" or relative.startswith("src/JaszczurHAL/"):
                 continue  # the HAL submodule is linked below
+            if not (REPO_ROOT / relative).is_file():
+                continue  # removed in the worktree, the removal not staged yet
             target = cls.root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO_ROOT / relative, target)

@@ -440,6 +440,8 @@ void VP37_setVP37PID(VP37Pump *self, float kp, float ki, float kd,
     VP37_resetSlowDamping(self);
     VP37_resetCurrentControl(self);
     hal_pid_controller_reset(self->pid.controller);
+    // The reset drops a trim the integral took; the feedforward takes it back.
+    VP37_restoreReleaseTrim(self);
     self->pid.topDBlend = 0.0f;
     self->pid.integralHold = false;
     self->pid.integralHoldEnterPending = false;

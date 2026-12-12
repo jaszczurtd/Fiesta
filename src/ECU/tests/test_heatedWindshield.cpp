@@ -10,8 +10,8 @@
  * Key behavior:
  * - Button is active-low on JH_HW_NODE_HEATED_WINDOW_BUTTON_PIN_IN.
  * - waitingForUnpress prevents repeated toggles while button is held.
- * - volts < MINIMUM_VOLTS_AMOUNT blocks enabling and forces disable when
- * active.
+ * - F_VOLTS below HEATING_VOLTS_ON blocks enabling; an active window stays on
+ * down to HEATING_VOLTS_OFF and is forced off below it.
  * - Runtime auto-disable uses second-based countdown (post-decrement check).
  */
 
@@ -88,7 +88,8 @@ void test_release_clears_waiting_for_unpress(void) {
 }
 
 void test_low_voltage_blocks_enable(void) {
-  setGlobalValue(F_VOLTS, MINIMUM_VOLTS_AMOUNT - 0.1f);
+  /* Between the thresholds: enough to keep a window on, not to start it. */
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_ON - 0.1f);
   setButtonPressed();
   heatedWindshields_process(&hw);
 
@@ -101,10 +102,73 @@ void test_low_voltage_forces_disable_when_active(void) {
   enableHeatedWindowByButtonSequence();
   TEST_ASSERT_TRUE(hw.heatedWindowEnabled);
 
-  setGlobalValue(F_VOLTS, MINIMUM_VOLTS_AMOUNT - 0.1f);
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_OFF - 0.1f);
   heatedWindshields_process(&hw);
   TEST_ASSERT_FALSE(hw.heatedWindowEnabled);
   TEST_ASSERT_EQUAL_INT32(0, hw.heatedWindowsOverallTimer);
+}
+
+void test_active_window_keeps_heating_down_to_the_off_threshold(void) {
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_ON);
+  enableHeatedWindowByButtonSequence();
+  TEST_ASSERT_TRUE(hw.heatedWindowEnabled);
+
+  /* The window load pulls the rail between the thresholds. */
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_ON - 0.1f);
+  heatedWindshields_process(&hw);
+  TEST_ASSERT_TRUE(hw.heatedWindowEnabled);
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_OFF);
+  heatedWindshields_process(&hw);
+  TEST_ASSERT_TRUE(hw.heatedWindowEnabled);
+  TEST_ASSERT_EQUAL_INT32(HEATED_WINDOWS_TIME * 60,
+                          hw.heatedWindowsOverallTimer);
+
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_OFF - 0.05f);
+  heatedWindshields_process(&hw);
+  TEST_ASSERT_FALSE(hw.heatedWindowEnabled);
+}
+
+static uint8_t windowOutputs(void) {
+  const int frames =
+      hal_mock_i2c_get_write_frame_count_bus(JH_HW_NODE_EXPANDER_BUS_INDEX);
+  uint8_t latch = 0U;
+  if (frames > 0) {
+    TEST_ASSERT_EQUAL_INT(
+        1, hal_mock_i2c_get_write_frame_bus(JH_HW_NODE_EXPANDER_BUS_INDEX,
+                                            frames - 1, &latch, 1));
+  }
+  const uint8_t mask =
+      (uint8_t)((1U << JH_HW_NODE_HEATED_WINDOW_LEFT_PIN_OUT_INDEX) |
+                (1U << JH_HW_NODE_HEATED_WINDOW_RIGHT_PIN_OUT_INDEX));
+  return latch & mask;
+}
+
+void test_low_voltage_switches_the_relays_off_while_the_button_is_held(void) {
+  const uint8_t both =
+      (uint8_t)((1U << JH_HW_NODE_HEATED_WINDOW_LEFT_PIN_OUT_INDEX) |
+                (1U << JH_HW_NODE_HEATED_WINDOW_RIGHT_PIN_OUT_INDEX));
+  TEST_ASSERT_TRUE(pcf8574_init());
+  setButtonPressed();
+  heatedWindshields_process(&hw);
+  TEST_ASSERT_EQUAL_HEX8(both, windowOutputs());
+
+  setGlobalValue(F_VOLTS, 12.7f);
+  for (int i = 0; i < 100; i++) {
+    heatedWindshields_process(&hw);
+  }
+  TEST_ASSERT_FALSE(hw.heatedWindowEnabled);
+  TEST_ASSERT_EQUAL_HEX8(0U, windowOutputs());
+}
+
+void test_relays_start_only_from_the_on_threshold_when_written(void) {
+  TEST_ASSERT_TRUE(pcf8574_init());
+  // Requested but not yet written, with the rail between the thresholds.
+  hw.heatedWindowEnabled = true;
+  hw.heatedWindowsOverallTimer = HEATED_WINDOWS_TIME * 60;
+  setGlobalValue(F_VOLTS, 12.9f);
+  heatedWindshields_process(&hw);
+  TEST_ASSERT_FALSE(hw.heatedWindowEnabled);
+  TEST_ASSERT_EQUAL_HEX8(0U, windowOutputs());
 }
 
 void test_second_press_disables_when_active(void) {
@@ -142,6 +206,9 @@ int main(void) {
   RUN_TEST(test_release_clears_waiting_for_unpress);
   RUN_TEST(test_low_voltage_blocks_enable);
   RUN_TEST(test_low_voltage_forces_disable_when_active);
+  RUN_TEST(test_active_window_keeps_heating_down_to_the_off_threshold);
+  RUN_TEST(test_low_voltage_switches_the_relays_off_while_the_button_is_held);
+  RUN_TEST(test_relays_start_only_from_the_on_threshold_when_written);
   RUN_TEST(test_second_press_disables_when_active);
   RUN_TEST(test_timer_expiry_disables_heating);
 

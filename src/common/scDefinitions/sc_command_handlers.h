@@ -125,11 +125,10 @@ typedef struct {
  */
 typedef struct sc_command_vp37_cal_ops_s {
   void (*status)(void *user, sc_command_vp37_cal_status_t *out);
-  /** @return HAL_OK, HAL_EPERM while the engine turns, or the storage
-   *  error. */
+  /** @return HAL_OK or the storage error. */
   hal_status_t (*clear)(void *user);
-  /** @return HAL_OK when queued, HAL_EPERM while the engine turns, HAL_EBUSY
-   *  while a calibration is in progress or a test runs. */
+  /** @return HAL_OK when queued, HAL_EBUSY while a calibration is in
+   *  progress or a test runs. */
   hal_status_t (*run)(void *user);
 } sc_command_vp37_cal_ops_t;
 

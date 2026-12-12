@@ -12,8 +12,8 @@ static void setupPumpForEngineOperation(VP37Pump *pump) {
   pump->feedback.calibrationDone = true;
   pump->feedback.adjustMin = 100;
   pump->feedback.adjustMax = 9100;
-  pump->feedback.adjustMiddle =
-      (pump->feedback.adjustMax + pump->feedback.adjustMin) / 2;
+  pump->feedback.calibratedMin = pump->feedback.adjustMin;
+  pump->feedback.calibratedMax = pump->feedback.adjustMax;
   pump->demand.physicalLimitPercent = (float)VP37_PERCENT_MAX;
 }
 

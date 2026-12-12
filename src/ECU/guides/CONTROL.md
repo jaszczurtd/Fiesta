@@ -13,8 +13,8 @@ the electrical conditions.
 | --- | --- |
 | Requested position, % | Share of the usable stroke. By default, 100% demand corresponds to 90% of calibrated travel; the physical travel limit (`X13`) changes that boundary. This is not a fuel measurement in mg/stroke. |
 | Physical position, % | Share of the full travel between the calibrated endpoints. Maps and upper-stroke rules use this scale. |
-| Normalized position, 0-4096 | Full calibrated travel in 4096 intervals. Firmware callers use `VP37_readPositionNormalized()` and `VP37_setPositionDemandNormalized()`. A normalized demand follows the axis and obeys the physical travel limit. |
-| Position signal and error, Hz | Feedback from the Adjustometer frequency sensor: its locked baseline minus the filtered frequency. It grows as the actuator lifts and may be negative. An error threshold in Hz is not the controller update frequency. |
+| Position and error, stroke units | The unit of the controller and of every position setting: 0 at the calibrated rest, 8192 (`VP37_STROKE_UNITS`) at the calibrated top. Firmware callers also read and set it through `VP37_readPositionNormalized()` and `VP37_setPositionDemandNormalized()`; a demand obeys the physical travel limit. Settings whose name still ends in `_HZ` use this unit too. |
+| Sensor scale | What the Adjustometer reports: its baseline minus its filtered value. It grows as the actuator lifts and may be negative. The calibration measures both ends on it, and the ECU converts each reading into stroke units. |
 | PWM, Hz | Power-stage switching frequency: 200 Hz. |
 | PWM, counts | Drive in controller units; do not read it directly as duty percentage. |
 | P / Kp | P is the current proportional contribution to drive; Kp is its gain. Likewise, I is the retained correction and Ki is its tuning value. |
@@ -29,7 +29,7 @@ VP37 takes a position request in one of two units:
 `hal_status_t VP37_setPositionDemandPercentage(VP37Pump *pump, float percent)`
 for a 0-100% demand across the usable stroke, and
 `hal_status_t VP37_setPositionDemandValue(VP37Pump *pump, int32_t value)` for
-raw feedback counts, bounded by `VP37_getPositionDemandMinValue()` and
+stroke units, bounded by `VP37_getPositionDemandMinValue()` and
 `VP37_getPositionDemandMaxValue()`. The usable stroke ends at
 `VP37_PHYSICAL_LIMIT_PERCENT` of the calibrated travel. This keeps the
 actuator below the negative-stiffness steps of the upper stroke, at the cost
@@ -54,79 +54,131 @@ send to VP37. Optional engine control is enabled by
 
 ## Calibrated stroke and fuel temperature
 
-VP37 reads the position from the fast Adjustometer frame as the locked
-baseline minus the filtered frequency. The frequency falls as the actuator
-lifts, so the position rises with it. The Adjustometer also publishes `PULSE`,
-the magnitude of the same deviation with a zero hold of 40/50 Hz; control does
-not use it. The baseline comes from the Adjustometer's power-up, so a colder
-or warmer rest can lie above it. The signed position then puts the bottom
-below zero, where the magnitude would fold it back up and shorten the axis.
-A reading with signal loss or a pending baseline keeps the previous position,
-and the controller stops on either status.
+VP37 reads the fast Adjustometer frame on the sensor scale, as the baseline
+minus the filtered value, and converts it at once into stroke units: the
+calibrated rest becomes 0 and the calibrated top 8192. Readings beyond either
+end keep their distance in proportion. Everything after the reading, from the
+ramp to the telemetry, works in stroke units, so another sensor scale changes
+nothing above the conversion. The calibration, its stored reference and the
+startup check work on the sensor scale, because they define the stroke. The
+Adjustometer also publishes `PULSE`, a magnitude of the deviation; control
+does not use it. A reading with signal loss or a pending baseline keeps the
+previous position, and the controller stops on either status.
+
+Control also stops when no frame has been accepted for 20 ms
+(`VP37_ADJ_COMM_CUTOFF_MS`). The time counts from the last accepted frame,
+and each step checks it against its next decision: the start of the next
+step plus the time from a step's start to the end of its read. A step whose next decision would fall past the
+cutoff stops the drive now, so slow failing reads end the drive within 20 ms
+as long as none takes longer than the one before it. A failed read is retried
+within the same step only while one more transfer, with the HAL's bus
+recovery, still ends before the cutoff.
 
 ### Retained startup calibration
 
-ECU and VP37TestBench use the same startup procedure. With the drive off,
-VP37 measures a stable MIN and checks it against the reference stored in
-flash. The limit for agreement is 40 Hz. In the 22-34 °C model range, VP37
-adjusts the reference for the current fuel temperature. Outside that range,
-it reuses the measured width when the temperatures are within 1 °C. A
-qualified reference supplies the width at the new MIN. MIDDLE is the
-calculated midpoint.
+ECU and VP37TestBench use the same startup procedure. With the quantity
+command at zero, VP37 measures a stable MIN and checks it against the
+reference stored in flash. A MIN within 147 counts of the stored rest
+position (`VP37_REFERENCE_REST_TOLERANCE_HZ`) takes the reference: the stored
+width applies at the new MIN, and MIDDLE is the calculated midpoint. The
+actuator does not move. The band covers the rest drift measured on the test
+stand while the pump heated and cooled, 0.74 counts per °C, over the whole
+fuel-temperature range of -40 to 120 °C, plus 28 counts of spread at one
+temperature, so a reference stored with a hot pump still applies at a cold
+start. The fuel temperature plays no
+part in the check, so a failed temperature sensor changes nothing here.
 
-A missing, incompatible or rejected reference triggers up to three full
-sweeps. Each measures the resting endpoint and the endpoint at 80% PWM,
-then checks the return to a stable rest. The ECU permits a sweep and a
-flash write only after at least 500 ms without a Hall edge. Two sweeps
-that agree within 40 Hz in both resting frequency and width form the
-reference for the next start. A failed temperature sensor allows a fresh
-measured axis for the session, without a flash update. A failed flash
-write also leaves the qualified axis usable for that session.
+A start without a usable stored reference runs up to three full sweeps. Each
+measures the resting endpoint and the endpoint at 80% PWM, then checks the
+return to a stable rest. Two sweeps that agree within 40 counts in both
+resting position and width give the new reference. If the write succeeds,
+the next start reuses it. A failed flash write leaves the qualified axis
+usable for that session.
+
+A stored reference is replaced only on command: a forced calibration, or
+`calclear` before the next start. A MIN further from it than the limit counts
+as a fault. No sweep runs and the pump stays stopped until a forced
+calibration or the next start.
+
+On the ECU, PCF8574 output P7 drives Q10 and relay K1, which supplies the
+pump's fuel stop valve. Before a calibration the ECU commands P7 low. It
+checks P7 before each sweep, at each sample with the 80% command active,
+and before saving the reference. A high level or an I²C read error
+interrupts the sweep. Readback measures the expander pin. The relay
+contacts and the valve have no feedback of their own.
+
+The engine can turn on the starter or while towing during the sweep with
+the fuel cut off. If it is still turning when two sweeps agree, the ECU
+learns the axis in RAM and leaves the flash record as it was. At automatic
+startup the ECU can open the valve while cranking at up to 5000 rpm,
+provided the Hall interrupt is armed. A Hall interrupt setup failure
+raises U190C and keeps the pump stopped. Four consecutive Hall intervals
+above the limit raise P0219. After commanding P7 high the ECU checks its
+level and the speed limit again. A failed check closes P7, sets the
+quantity command to zero and reports an interrupted start.
+
+VP37TestBench follows its own rule: the start neither switches nor reads
+the stop valve, so the calibration runs whatever the valve does. A pump
+that started gets the valve open, without a readback check.
 
 If the Adjustometer baseline is still pending at the startup deadline,
-the ECU restarts via the watchdog. Until the calibration succeeds the drive
-stays off and the RPM input remains active. The ECU repeats an attempt after
-one second (`ECU_VP37_START_RETRY_MS`) and 500 ms without a Hall edge. An
-attempt the engine-speed interlock stopped repeats for as long as it takes,
-since the engine cannot start without the pump. Any other failed or
-interrupted attempt repeats twice at most (`ECU_VP37_START_RETRIES`): each
-one holds the core that serves the console and the configurator for about
-1.5 s, or up to about 12 s when the sweeps run into their timeouts. After
-the last one the pump stays stopped until the next start or a forced
-calibration. The bench console `X` ends the repeats early. Quantity control
-starts once calibration succeeds.
+the ECU restarts via the watchdog. Until the calibration succeeds the stop
+valve stays closed and the RPM input remains active. The ECU allows up to
+two retries (`ECU_VP37_START_RETRIES`) after a failed or interrupted attempt,
+with at least one second between attempts (`ECU_VP37_START_RETRY_MS`).
+Each attempt holds the core that
+serves the console and the configurator for about 1.5 s, or up to about
+12 s when the sweeps run into their timeouts. After the last one the pump
+stays stopped until the next start or a forced calibration. An attempt that
+ends with the ECU supply outside the range below does not count: the next
+one waits until the supply is back and starts a second after it. An ECU
+started from USB alone therefore calibrates once the 12 V rail comes up.
+The bench console `X` ends the repeats, and this wait, early. Quantity
+control starts once calibration succeeds.
 
-SerialConfigurator shows this state on the ECU tab. From there you can
-delete the stored reference or force a calibration that ignores it; see
-[VP37 calibration](../../common/scDefinitions/PROTOCOL.md#vp37-calibration).
-A forced run saves the new reference as soon as two sweeps agree. A run
-that fails before that leaves the old reference in flash. One stopped by
-the checks after the save, such as a Hall edge or stale feedback, keeps the
-new one. Either way the pump stays stopped.
+The supply decides whether a sweep sample counts and whether the qualified
+axis is handed over. Both follow the ECU divider, the same reading that
+scales the command: from 8 V up to, but not including, 17 V. A charging rail
+above the Adjustometer's 15 V range therefore does not block the start.
+Without an ECU reading the calibration does not start; the Adjustometer's
+voltage flag has no say.
 
-Both ends move with the fuel temperature: in bench data the rest frequency
-falls about 16 Hz/°C and the top about 9 Hz/°C, while the baseline stays
-where it was. The limits the controller uses therefore follow the fuel
-temperature from that reference: the bottom by 16.1 Hz/°C and the top by
-8.8 Hz/°C. The sensor reports whole degrees and near a boundary its reading
-flips back and forth between two values, so the correction follows a
-low-passed temperature with a 60 s time constant
-(`VP37_LIMIT_FT_FILTER_TAU_S`). The filter starts at the reference when a
-calibration finishes; a real one-degree change then reaches the limits over
-minutes, while the flipping averages out. The difference from the reference
-is clamped to ±15 °C, about the range the data covers, and the applied
-correction moves at most 1 Hz per control step as a guard. A broken fuel
-sensor freezes the filter and the correction, and without a valid reference
-at calibration the limits keep the calibrated values. Set
-`VP37_LIMIT_FT_CORRECTION_ENABLED` to 0 in `vp37_config.h` to keep the
-calibrated limits.
+The ECU keeps reading the Adjustometer while no control runs: between the
+attempts and after the pump has stopped or failed to start. It reads one
+frame every 20 ms (`VP37_ADJ_MONITOR_PERIOD_MS`) and takes the fuel
+temperature from it, even from a frame that control would reject. As long
+as the bus works, the Adjustometer LED therefore never reports a missing
+I2C transaction.
 
-Everything derived from the limits uses the limits in effect: the usable
-stroke, the physical position scale, the upper-stroke rules and the rest at
-the bottom. A percent demand keeps its place on the stroke, so its target
-follows the moving limits without counting as a new demand. A demand in
-counts keeps its counts; the limits only clamp it, and its percent follows.
-Zero percent releases the drive at the bottom wherever the limits are.
+The ECU tab in SerialConfigurator offers two authenticated commands.
+
+- `SC_VP37_CAL_RUN` ignores the stored reference. As soon as the ECU
+  accepts the request, it commands P7 low to cut fuel to a running engine.
+  Core 1 zeros the quantity PWM before handing the pump to core 0 for
+  calibration. If the shaft is still turning at the final check, the ECU
+  keeps the valve closed and reports the attempt as interrupted. A retry
+  requires both 500 ms without a Hall edge and at least one second since
+  the last attempt ended. A successful flash write replaces the old
+  reference even if a later check interrupts the start.
+- `SC_VP37_CAL_CLEAR` deletes the stored reference. On a ready pump it
+  requires zero demand at rest, zero quantity PWM, a still engine and no
+  running test. At a control-step boundary core 1 pauses, then core 0
+  closes P7 and checks that it reads low before writing. The ECU resumes
+  on the same axis if it can reopen the valve and confirm P7 high. If
+  it cannot confirm reopening, the pump stays stopped. If the pump cannot
+  safely pause in the first place, the command returns `SC_NOT_READY BUSY`.
+
+See the [calibration protocol](../../common/scDefinitions/PROTOCOL.md#vp37-calibration) for replies and status fields.
+
+The limits stay where the calibration put them. The Adjustometer measures the
+ratio of the sensor coils, and that ratio keeps both ends of the stroke over
+temperature. On the test stand, with the pump heated from 25 to 85 °C fuel
+temperature, the rest position moved by 0.4 % of the stroke and the stroke
+length by 0.12 %, so the start with the stored reference absorbs the change.
+During quick heating and cooling the fuel temperature lagged the pump body,
+so a correction from it would not follow the sensor anyway. The Adjustometer
+board stayed at room temperature in that test, and nothing was measured
+below 25 °C.
 
 ## Position control
 
@@ -169,45 +221,45 @@ current/resistance compensation qualify a holding profile. Its capture delay
 decreases with the existing upper blend, from three seconds at 85% to zero
 at 90%. Before capture, integration, dead zone and hold confirmation keep
 their ordinary rules. Capture halves integration, narrows the dead zone to
-±12 Hz and caps hold confirmation at 5 ms, confirmed on a control step. The
+±12 units and caps hold confirmation at 5 ms, confirmed on a control step. The
 legacy mean-error entry gate and offset release are bypassed in that phase.
 A large sustained error still releases the hold.
 
 After three qualifying seconds, continuous integration stops and proportional gain Kp increases
 in quiet intervals at least 1.5 seconds apart,
 toward three times the configured gain at 90% stroke; its additional share
-tapers to zero at 85%. Each increase is at most 0.01 PWM/Hz and transfers at
+tapers to zero at 85%. Each increase is at most 0.01 PWM per unit and transfers at
 most 2.5 nominal PWM counts into I to preserve drive. The extra upper derivative
 fades as holding stiffness rises. A moving target restores ordinary P,
 including when the integral limit prevents full compensation of that transfer.
 
 A quiet update either transfers a gain change or corrects the integral bias.
 The paired gain transfer preserves drive; bias correction waits for a later
-interval with unchanged gain. Quiet means a position variance at most 225 Hz
+interval with unchanged gain. Quiet means a position variance at most 225 units
 squared in the latest 0.3 to 0.6 seconds of feedback. Its statistics include the
 current sample and refresh every control step. Updates are at least
 1.5 seconds apart and use 5% of the configured Ki throughout the holding
 range. Each bias step
 is limited to three nominal PWM counts and uses the mean error outside
-±12 Hz. Continuous integration remains held; these separate bias steps still
+±12 units. Continuous integration remains held; these separate bias steps still
 correct a settled offset within the integral and actuator limits. `uh`,
 `rkp`, `ierr` and `I` report profile qualification, effective gain, continuous
 integration input and retained bias. Research profiles keep their own rules.
 
 ### Holding the lower and middle stroke
 
-Outside the upper holding profile, 100 ms within ±12 Hz at a settled target
+Outside the upper holding profile, 100 ms within ±12 units at a settled target
 freezes the integral to avoid
 building force against static friction; the error averaged over 0.3 s must be
-within ±12 Hz too, so a pass through the band during an arrival does not
-freeze it. An error beyond ±40 Hz starts a 500 ms release timer. Returning to
-±12 Hz cancels it; fluctuations around ±40 Hz do not restart it, so persistent
+within ±12 units too, so a pass through the band during an arrival does not
+freeze it. An error beyond ±40 units starts a 500 ms release timer. Returning to
+±12 units cancels it; fluctuations around ±40 units do not restart it, so persistent
 drift releases the integral. Below 75 % of the stroke, where the integral dead
 zone has its base width, the hold engages only once the averaged error is
-within ±6 Hz (bench knob `X8=<Hz>`, 1-12), and an averaged error outside
-±12 Hz for 1 s releases it (bench knob `X6=<ms>`, 0 off).
+within ±6 units (bench knob `X8=<units>`, 1-12), and an averaged error outside
+±12 units for 1 s releases it (bench knob `X6=<ms>`, 0 off).
 
-After the position first comes within ±40 Hz of a settled target below 75 % of
+After the position first comes within ±40 units of a settled target below 75 % of
 the stroke, the thermal multiplier does not fall below the value the actuator
 arrived with until the target moves (bench knob `X7=0|1`). A rising approach
 raises the drive-resistance estimate, and its later relaxation would otherwise
@@ -218,6 +270,53 @@ the estimate, so it does not take the extra drive back (bench knob `X9=0|1`).
 When the target moves, the multiplier returns to the estimate at once.
 Above 75 % of the stroke both rules stay off: there they walked long holds
 into stick-slip.
+
+### Keeping the holding correction across rest
+
+A release at rest clears the integral, so a step from rest would otherwise
+rebuild the whole holding correction while it arrives. On the PCB3 bench such
+steps relearned 60-85 PWM counts and rang 580-930 Hz RMS, against 120-300 Hz
+for steps that kept the integral. The release trim carries part of that
+correction across rest.
+
+A target settled for 1 s (`VP37_RELEASE_TRIM_SETTLE_S`) with a free command
+records its hold: the position on the stroke and the trim plus integral it
+needs. Free means the output is not clipped, the integral is not at its limit
+and the climb floor does not hold it. The knots move only while the drive does
+not read them: at the end of a hold, once the approach has handed the trim to
+the integral (see below), or else at the next release at rest. Then the two
+knots of an 11-knot table on either side of the recorded hold move by half the
+difference between that correction and the trim there
+(`VP37_RELEASE_TRIM_LEARN_RATE`). Every hold of a drive teaches its own knots,
+not only the last one before rest, so a step from rest to a level the drive
+only passed through on its way up also starts with that level's correction.
+The friction share of one hold averages out over holds instead of flipping the
+sign of the next approach. Each knot
+stays within the integral authority at its position and the bench integral
+cap, so the trim never holds more than the integral could.
+
+After a release the feedforward adds the trim interpolated at the present
+position, which shapes the approach from rest to a standing target. The
+approach ends at the first hold that qualifies, or earlier when the target
+stops standing: a falling step, or a target that changes again within
+`VP37_TARGET_STABLE_MS`, as a tracked demand does. Its end hands the trim to
+the integral at the next step: the integral takes the trim of that step and
+the feedforward drops by the same amount, so the command stays where it was.
+Whatever the integral limits leave over stays in the feedforward as a
+constant, and a saturated correction waits for a free step. Until the next
+rest, moves then carry the whole holding correction the way the integral
+does. A descent keeps it below the knots that learned it, where the
+interpolated trim would already be gone, and a tracked demand moves without
+the slope of the trim between its knots. On the bench that slope, carried on
+by the integral, cost the slow `cyclic` profile 10-21 % in `p95` and `max`.
+
+The trim lives in RAM and starts at zero with every VP37 start. The bench
+tuning reset `R` keeps the learned knots, but like any reset of the correction
+it drops what the integral took over, so the trim follows the position again.
+The learned map trim (`K1`) and both research profiles keep their own holding
+laws, so there the release trim neither learns nor applies. Telemetry `mtrim`
+reports both trims together as applied in the step; after the handover the
+release trim shows only the part the integral did not take.
 
 ## Supply and resistance compensation
 
@@ -241,32 +340,31 @@ While the mean is less than 20 ms old, a bounded voltage prediction accounts for
 age at the control step and half a PWM period for output latching. The voltage slope grows
 through a 20 ms filter, stays within the latest measured slope, and drops promptly when the
 ramp slows or reverses. The predicted offset is limited to ±0.5 V and affects only the
-command scale. The local ADC fallback retains its 50 ms filter without prediction. Current
+command scale. The step's own snapshot, used without a fresh mean, keeps its 50 ms filter
+without prediction. Current
 and resistance estimation use a separate voltage mean from the same PWM period as the current
 capture.
 
-The local divider gets its absolute level from the Adjustometer supply reading: at rest the
-scale between the two follows the same PWM-period mean the drive path multiplies, so it does
-not depend on the moment of the step that reads the ADC. A short local snapshot picks up board
-noise that moves with the code timing (30 mV between a flash and an SRAM build of the same
-control). While the scan runs but the mean is stale, the scale holds; without a running scan
-the snapshot remains its source.
+Only the ECU divider scales the command. The Adjustometer supply reading feeds no calculation.
+It serves diagnostics only; the start-up calibration follows the ECU reading alone.
 
 The ECU divider measures the power stage rail. The Adjustometer measures the same rail behind
-the diode that feeds its board and the 5 V regulator (D2 on the ECU board), so it reads lower
-by the drop across that diode, and the learned scale carries that drop. Every step checks one
-reading against the other. An ECU reading outside its calibrated 5-17 V range is the wrong one
-while the Adjustometer reports a valid 8-15 V: the Adjustometer reading takes over through the
-50 ms filter, without prediction, and the scale keeps its last value. Above 17 V the rail counts
-as too high once the Adjustometer reads above its own range as well; a reading below that range
-confirms nothing, and either way the ECU reading keeps scaling the command down. The
-Adjustometer's own voltage flag counts against it only when the ECU reading with the learned
-scale lies in normal operation, 8 V to 16.3 V, and more than 1.5 V away from it. A healthy
-alternator charging a weak battery holds the rail up to 16.3 V, and the Adjustometer flags such
-a rail once it reads more than 15 V behind the diode. With no local reading and the flag set,
-the command assumes 16.3 V, the highest expected supply, so the fallback cannot raise the
-drive. A fault that lasts 500 ms raises P0560 (ECU reading), P0563 (rail above 17 V) or U190B
-(Adjustometer reading), and the first step without it clears the active code. A stopped pump
+the diode that feeds its board and the 5 V regulator (D2 on the ECU board, about 0.3 V), against
+the 3.3 V regulator of its own module, so its reading differs by the diode drop and the
+tolerance of that regulator. Every step checks one reading against the other. An ECU reading
+outside its normal 5-17 V range is reported while the Adjustometer reports a valid 8-15 V, and
+it keeps scaling the command: a saturated divider reads a lower bound of the rail and can only
+reduce the drive. Without an ECU reading the command assumes 16.3 V, the highest expected
+supply, so the missing reading cannot raise the drive. Above 17 V the rail counts as too high
+once the Adjustometer reads above its own range as well; a reading below that range confirms
+nothing. The Adjustometer's own voltage flag counts against it only when the ECU reading lies
+in normal operation, 8 V to 16.3 V, and more than 1.5 V away from it. A healthy alternator
+charging a weak battery holds the rail up to 16.3 V, and the Adjustometer flags such a rail
+once it reads more than 15 V. A fault that lasts 500 ms raises P0560 (ECU reading), P0563 (rail
+above 17 V) or U190B (Adjustometer reading), and the first step without it clears the active
+code. Core 1, which compares every step, stamps the start of each run of a fault, and the ECU
+counts the 500 ms from that stamp. It sees only some of the steps, so it does not count the run
+itself: two short faults with a clean step between them never join into one. A stopped pump
 compares nothing and leaves the codes as they are. The codes only report and never change the
 drive.
 
@@ -283,7 +381,7 @@ resistance rides the current lag behind the duty during a sweep, so the
 estimate follows coil self-heating and at the same time acts as motion
 feedforward. Slowing or capping that update raised the cyclic tracking error
 on the bench.
-The quiet window permits 60 Hz of position movement and 8 PWM counts from its
+The quiet window permits 60 units of position movement and 8 PWM counts from its
 anchors; exceeding either restarts it. Each current period can update the
 slow resistance estimate once. Its filter uses observation intervals, capped
 at 50 ms after gaps. A cumulative supply

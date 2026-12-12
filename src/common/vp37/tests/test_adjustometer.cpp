@@ -355,6 +355,55 @@ static hal_status_t delayedFeedbackTransfer(uint8_t reg, uint8_t *data,
   return status;
 }
 
+void test_torn_frame_repeat_stops_before_the_cutoff(void) {
+  adjustometer_feedback_t sample = {};
+  sample.number = 42U;
+  uint8_t frames[ADJUSTOMETER_FEEDBACK_BYTES * 2U];
+  adjustometer_feedback_encode(frames, &sample, 2U);
+  adjustometer_feedback_encode(frames + ADJUSTOMETER_FEEDBACK_BYTES, &sample,
+                               4U);
+  frames[ADJUSTOMETER_FEEDBACK_BYTES - 1U] = 4U; // The first read is torn.
+  // The last frame arrived so long ago that a repeat failing at full length
+  // would end past the cutoff of running control: the read stops torn.
+  s_pump.vp37Initialized = true;
+  s_pump.feedback.acceptedValid = true;
+  s_pump.feedback.acceptedUs = 1000000U;
+  hal_mock_set_micros(1000000U + (VP37_ADJ_COMM_CUTOFF_MS * 1000U) -
+                      VP37_ADJ_TRANSFER_MAX_US);
+  injectAdjustometerBytes(frames, (int)COUNTOF(frames));
+  const adjustometer_reading_t late = readAdjustometer();
+  TEST_ASSERT_FALSE(late.commOk);
+  TEST_ASSERT_EQUAL_INT(HAL_EAGAIN, late.readStatus);
+  TEST_ASSERT_EQUAL_UINT8(0U, late.readRetries);
+
+  // One microsecond earlier the repeat still fits and returns the frame.
+  hal_mock_set_micros(1000000U + (VP37_ADJ_COMM_CUTOFF_MS * 1000U) -
+                      VP37_ADJ_TRANSFER_MAX_US - 1U);
+  injectAdjustometerBytes(frames, (int)COUNTOF(frames));
+  const adjustometer_reading_t repeated = readAdjustometer();
+  TEST_ASSERT_TRUE(repeated.commOk);
+  TEST_ASSERT_EQUAL_UINT8(1U, repeated.readRetries);
+}
+
+void test_torn_frame_is_repeated_without_running_control(void) {
+  adjustometer_feedback_t sample = {};
+  sample.number = 42U;
+  uint8_t frames[ADJUSTOMETER_FEEDBACK_BYTES * 2U];
+  adjustometer_feedback_encode(frames, &sample, 2U);
+  adjustometer_feedback_encode(frames + ADJUSTOMETER_FEEDBACK_BYTES, &sample,
+                               4U);
+  frames[ADJUSTOMETER_FEEDBACK_BYTES - 1U] = 4U; // The first read is torn.
+  // A stopped pump or a calibration has no cutoff: however old the last
+  // frame, the torn read is repeated.
+  s_pump.feedback.acceptedValid = true;
+  s_pump.feedback.acceptedUs = 1000000U;
+  hal_mock_set_micros(1000000U + (5U * VP37_ADJ_COMM_CUTOFF_MS * 1000U));
+  injectAdjustometerBytes(frames, (int)COUNTOF(frames));
+  const adjustometer_reading_t repeated = readAdjustometer();
+  TEST_ASSERT_TRUE(repeated.commOk);
+  TEST_ASSERT_EQUAL_UINT8(1U, repeated.readRetries);
+}
+
 void test_fast_feedback_age_includes_transfer_and_retry_time(void) {
   s_pump.callbacks.adjustometerTransfer = delayedFeedbackTransfer;
   adjustometer_feedback_t sample = {};
@@ -398,6 +447,8 @@ int main(void) {
   RUN_TEST(test_fast_feedback_rejects_mixed_or_unknown_frames);
   RUN_TEST(test_fast_feedback_frozen_publication_uses_remaining_age_budget);
   RUN_TEST(test_fast_feedback_republication_only_shortens_remaining_budget);
+  RUN_TEST(test_torn_frame_repeat_stops_before_the_cutoff);
+  RUN_TEST(test_torn_frame_is_repeated_without_running_control);
   RUN_TEST(test_fast_feedback_age_includes_transfer_and_retry_time);
   RUN_TEST(test_fast_feedback_rejects_exhausted_initial_age_budget);
 

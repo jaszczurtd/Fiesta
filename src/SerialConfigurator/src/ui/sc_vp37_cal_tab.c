@@ -249,13 +249,13 @@ static bool authenticate(Vp37CalTab *t, char *port, size_t port_size) {
 }
 
 /* Reason for a refused request in the operator's words. */
-static void refusal_text(ScVp37CalActionStatus status, const char *err,
-                         char *out, size_t out_size) {
+static void refusal_text(ScVp37CalActionStatus status, ScI18nKey busy_key,
+                         const char *err, char *out, size_t out_size) {
   const char *reason = err;
   if (status == SC_VP37_CAL_ACTION_ERR_ENGINE_RUNNING) {
     reason = sc_i18n_string_get(SC_I18N_TESTS_ENGINE_RUNNING);
   } else if (status == SC_VP37_CAL_ACTION_ERR_BUSY) {
-    reason = sc_i18n_string_get(SC_I18N_VP37_CAL_BUSY);
+    reason = sc_i18n_string_get(busy_key);
   } else if (status == SC_VP37_CAL_ACTION_ERR_STORAGE_FAILED) {
     reason = sc_i18n_string_get(SC_I18N_VP37_CAL_STORAGE_FAILED);
   } else if (status == SC_VP37_CAL_ACTION_ERR_UNSUPPORTED) {
@@ -276,7 +276,7 @@ static void run_clear(Vp37CalTab *t) {
       sc_vp37_cal_clear(&t->state->core.transport, port, err, sizeof(err));
   if (rc != SC_VP37_CAL_ACTION_OK) {
     char text[640];
-    refusal_text(rc, err, text, sizeof(text));
+    refusal_text(rc, SC_I18N_VP37_CAL_CLEAR_BUSY, err, text, sizeof(text));
     set_message(t, text);
     return;
   }
@@ -295,7 +295,7 @@ static void run_calibration(Vp37CalTab *t) {
       sc_vp37_cal_run(&t->state->core.transport, port, err, sizeof(err));
   if (rc != SC_VP37_CAL_ACTION_OK) {
     char text[640];
-    refusal_text(rc, err, text, sizeof(text));
+    refusal_text(rc, SC_I18N_VP37_CAL_BUSY, err, text, sizeof(text));
     set_message(t, text);
     return;
   }

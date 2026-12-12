@@ -88,7 +88,8 @@ static int test_status_speaks_the_operator_language(void) {
   GtkWidget *root = build_tab();
   TEST_ASSERT(root != NULL, "built");
   Vp37CalTab *t = tab_of(root);
-  TEST_ASSERT_CONTAINS(t->state_label, "Calibrated: the pump runs", "state");
+  TEST_ASSERT_CONTAINS(t->state_label,
+                       "Calibrated. The actuator drive is ready", "state");
   TEST_ASSERT_CONTAINS(t->result_label, "succeeded (attempt 1)", "result");
   TEST_ASSERT_CONTAINS(t->source_label, "taken from the saved reference",
                        "source");
@@ -110,8 +111,7 @@ static int test_status_speaks_the_operator_language(void) {
                             "attempts=3 stored=0 source=none";
   TEST_ASSERT(refresh_status(t), "status read");
   TEST_ASSERT_CONTAINS(t->state_label, "actuator drive is off", "stopped");
-  TEST_ASSERT_CONTAINS(t->result_label, "interrupted by the engine",
-                       "interrupted");
+  TEST_ASSERT_CONTAINS(t->result_label, "stop valve check", "interrupted");
   TEST_ASSERT_TEXT(t->axis_label, "", "no stroke");
   TEST_ASSERT_TEXT(t->reference_label, "", "no reference");
   TEST_ASSERT(!sensitive(t->clear_button), "nothing saved to delete");
@@ -181,10 +181,13 @@ static int test_forced_run_is_followed_through_the_silent_ecu(void) {
   TEST_ASSERT(root != NULL, "built");
   Vp37CalTab *t = tab_of(root);
 
+  s_ecu.engine_running = true;
+  s_ecu.vp37_drive_active = true;
   on_run_clicked(NULL, t);
-  TEST_ASSERT_TEXT(t->confirm_label,
-                   sc_i18n_string_get(SC_I18N_VP37_CAL_CONFIRM_RUN),
-                   "what it asks");
+  TEST_ASSERT_CONTAINS(t->confirm_label,
+                       "close the stop valve to stop a "
+                       "running engine",
+                       "the operator sees the effect before confirming");
   on_confirm_clicked(NULL, t);
   TEST_ASSERT(s_ecu.vp37_runs == 1u, "run requested");
   TEST_ASSERT(t->following, "followed");
@@ -211,7 +214,7 @@ static int test_forced_run_is_followed_through_the_silent_ecu(void) {
   TEST_ASSERT(refresh_status(t), "result");
   TEST_ASSERT(!t->following, "settled");
   TEST_ASSERT_TEXT(t->message, "Calibration finished: succeeded.", "done");
-  TEST_ASSERT_CONTAINS(t->source_label, "measured at this start and saved",
+  TEST_ASSERT_CONTAINS(t->source_label, "measured from matching sweeps",
                        "new stroke");
   TEST_ASSERT_CONTAINS(t->axis_label, "MAX 801 Hz", "new top");
   TEST_ASSERT(sensitive(t->run_button) && sensitive(t->clear_button) &&
@@ -252,21 +255,22 @@ static int test_refusals_are_explained(void) {
   TEST_ASSERT(root != NULL, "built");
   Vp37CalTab *t = tab_of(root);
 
-  s_ecu.engine_running = true;
-  on_run_clicked(NULL, t);
-  on_confirm_clicked(NULL, t);
-  TEST_ASSERT_TEXT(t->message, "Refused: the engine is running", "engine");
-  TEST_ASSERT(!t->following, "nothing to follow");
+  s_ecu.vp37_drive_active = true;
   on_clear_clicked(NULL, t);
   on_confirm_clicked(NULL, t);
-  TEST_ASSERT_TEXT(t->message, "Refused: the engine is running", "engine");
-  s_ecu.engine_running = false;
+  TEST_ASSERT_CONTAINS(t->message,
+                       "the shaft is turning, the actuator drive "
+                       "is active, or a calibration or test",
+                       "clear explains when the erase is blocked");
+  s_ecu.vp37_drive_active = false;
 
   s_ecu.vp37_busy = true;
   on_run_clicked(NULL, t);
   on_confirm_clicked(NULL, t);
   TEST_ASSERT_TEXT(t->message,
                    "Refused: a calibration or a test is in progress", "busy");
+  TEST_ASSERT(!t->following, "nothing to follow");
+  s_ecu.vp37_busy = false;
 
   s_ecu.vp37_storage_fails = true;
   on_clear_clicked(NULL, t);

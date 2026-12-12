@@ -13,7 +13,7 @@
   (constraint hole_size (min 0.5mm)))
 
 (rule "Adjustometer input separation from actuator current"
-  (condition "(A.NetName == '/EECV_81' || A.NetName == '/EECV_82') && (B.NetName == '/EECV_69' || B.NetName == '/EECV_34' || B.NetName == '/12V_PWR' || B.NetName == 'Net-(A1-GPIO26_ADC0)')")
+  (condition "(A.NetName == '/EECV_79' || A.NetName == '/EECV_81' || A.NetName == '/EECV_82') && (B.NetName == '/EECV_69' || B.NetName == '/EECV_34' || B.NetName == '/12V_PWR' || B.NetName == 'Net-(A1-GPIO26_ADC0)')")
   (constraint clearance (min 3mm)))
 
 (rule "CAN TVS under its plug-in module"

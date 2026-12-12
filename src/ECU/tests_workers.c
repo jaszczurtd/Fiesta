@@ -10,6 +10,7 @@
 
 #include "dtcManager.h"
 #include "ecuPersistence.h"
+#include "vp37_adapter.h"
 
 #include <hal/storage/hal_kv.h>
 
@@ -764,8 +765,9 @@ void testsWorkersKvStart(void) {
   }
   const uint32_t next = before + 1U;
   const uint32_t writeStartUs = hal_micros();
+  /* Like every storage write of a running ECU: with the pump parked. */
   const hal_status_t writeStatus =
-      ecuPersistenceExecute(kvCounterOperation, &next);
+      vp37AdapterExecuteParked(kvCounterOperation, &next);
   const uint32_t writeUs = hal_micros() - writeStartUs;
   uint32_t after = 0U;
   const hal_status_t backStatus =

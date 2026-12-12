@@ -62,6 +62,7 @@ extern "C" void test_stubs_reset_forwarded_serial(void) {
 HAL_WEAK_FUNCTION(const char *, testsActiveName, (void)) { return nullptr; }
 
 HAL_WEAK_FUNCTION(bool, testsRunning, (void)) { return false; }
+HAL_WEAK_FUNCTION(bool, testsDrivingDemand, (void)) { return false; }
 
 static unsigned s_stopTestsCount = 0;
 

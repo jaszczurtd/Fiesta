@@ -13,6 +13,7 @@ void tearDown(void) {}
 
 static adjustometer_feedback_t sampleAdc(int adc) {
   fiesta_test_adc_inject(JH_HW_NODE_FUEL_TEMPERATURE_PIN_IN, adc);
+  readAuxiliaryInputs();
   updateAuxiliarySensors();
   adjustometer_feedback_t sample = {0};
   TEST_ASSERT_EQUAL_INT(HAL_OK, getAdjustometerFeedback(&sample));
@@ -76,6 +77,7 @@ static void test_startup_and_failed_read_do_not_claim_zero(void) {
   TEST_ASSERT_EQUAL_INT(HAL_OK, getAdjustometerFeedback(&sample));
   TEST_ASSERT_BITS_HIGH(ADJ_STATUS_FUEL_TEMP_BROKEN, sample.status);
   fiesta_test_adc_inject(JH_HW_NODE_FUEL_TEMPERATURE_PIN_IN, 4095);
+  readAuxiliaryInputs();
   int16_t temperature = 77;
   TEST_ASSERT_EQUAL_INT(HAL_EIO, getFuelTemperatureRaw(&temperature));
   TEST_ASSERT_EQUAL_INT16(77, temperature);

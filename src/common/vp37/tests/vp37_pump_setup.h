@@ -40,8 +40,8 @@ static inline void vp37SetupCalibratedPump(VP37Pump *pump,
   pump->feedback.calibratedMax = 9100;
   pump->feedback.adjustMin = pump->feedback.calibratedMin;
   pump->feedback.adjustMax = pump->feedback.calibratedMax;
-  pump->feedback.adjustMiddle =
-      (pump->feedback.adjustMax + pump->feedback.adjustMin) / 2;
+  // Readings convert one to one: the installed ends on the sensor scale of
+  // the test frames are the stroke the tests address.
   // No demand and no ramp yet; the flags of the zeroed pump say so.
   pump->demand.requestedPercent = -1.0f;
   // The tests address the whole calibrated travel; the limit has its own.

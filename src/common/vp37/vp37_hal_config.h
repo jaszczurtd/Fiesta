@@ -8,5 +8,8 @@
  * its defaults. vp37_adjustometer.c stops the build when the bound is missing.
  */
 
-/* Bound failed feedback transfers; the 30-byte frame normally needs < 1 ms. */
-#define HAL_RP_I2C_TIMEOUT_US 2000U
+/* Bound failed feedback transfers. The read phase of the 48-byte frame takes
+ * about 1.35 ms at 400 kHz with the Adjustometer's clock stretching, and the
+ * bench saw whole transfers of up to about 2.05 ms; 4 ms per phase leaves
+ * about 2 ms for a late slave. */
+#define HAL_RP_I2C_TIMEOUT_US 4000U

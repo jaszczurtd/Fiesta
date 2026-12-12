@@ -43,6 +43,25 @@ extern "C" float __wrap_testsWorkersManualStep(bool *finished) {
   }
   return __real_testsWorkersManualStep(finished);
 }
+// Stand-in for the parked write: core 1 lets go of the pump for the write and
+// takes it back. The park itself has its own test binary.
+static bool s_parkStandIn;
+static unsigned s_parkedWrites;
+extern "C" hal_status_t
+__real_vp37AdapterExecuteParked(ecu_persistence_operation_fn operation,
+                                const void *user);
+extern "C" hal_status_t
+__wrap_vp37AdapterExecuteParked(ecu_persistence_operation_fn operation,
+                                const void *user) {
+  if (!s_parkStandIn) {
+    return __real_vp37AdapterExecuteParked(operation, user);
+  }
+  ++s_parkedWrites;
+  ecuPersistenceSetControlActive(false);
+  const hal_status_t status = ecuPersistenceExecute(operation, user);
+  ecuPersistenceSetControlActive(true);
+  return status;
+}
 #endif
 
 // Core 1 controls the pump, as after the start-up calibration.
@@ -70,6 +89,8 @@ static VP37Pump *preparePump(void) {
   pump->vp37Initialized = true;
   pump->feedback.adjustMin = 100;
   pump->feedback.adjustMax = 9100;
+  pump->feedback.calibratedMin = pump->feedback.adjustMin;
+  pump->feedback.calibratedMax = pump->feedback.adjustMax;
   // The tests below place the drive by writing the position itself.
   pump->feedback.positionValid = true;
   pump->demand.requestedPercent = -1.0f;
@@ -338,6 +359,31 @@ void test_kv_one_shot_counts_up_and_reports_the_store(void) {
   TEST_ASSERT_EQUAL_INT(
       HAL_OK, hal_kv_get_u32_ex(TESTS_WORKERS_KV_COUNTER_KEY, &counter));
   TEST_ASSERT_EQUAL_UINT32(2U, counter);
+}
+
+void test_kv_one_shot_writes_while_the_control_holds_the_pump(void) {
+#ifdef ECU_TEST_CLOCK_INTERLEAVING
+  (void)preparePump();
+  TEST_ASSERT_TRUE(initTests());
+  prepareStorage();
+  // As on the bench: the stop valve is open, so a plain write is refused and
+  // only the parked path reaches the store.
+  ecuPersistenceSetControlActive(true);
+  s_parkStandIn = true;
+  s_parkedWrites = 0U;
+  console("run kv");
+  testsPrintEvents();
+  TEST_ASSERT_FALSE(tickTests());
+  s_parkStandIn = false;
+  ecuPersistenceSetControlActive(false);
+  const tests_workers_kv_result_t *result = testsWorkersKvLastResult();
+  TEST_ASSERT_EQUAL_INT(HAL_OK, result->write);
+  TEST_ASSERT_TRUE(result->ok);
+  TEST_ASSERT_EQUAL_UINT32(1U, result->after);
+  TEST_ASSERT_EQUAL_UINT(1U, s_parkedWrites);
+#else
+  TEST_IGNORE_MESSAGE("needs link-time wrapping of the park");
+#endif
 }
 
 void test_kv_one_shot_names_a_failed_write(void) {
@@ -1837,6 +1883,7 @@ int main(void) {
   RUN_TEST(test_kv_one_shot_counts_up_and_reports_the_store);
   RUN_TEST(test_dtc_one_shot_reports_the_injected_active_code);
   RUN_TEST(test_dtc_result_requires_the_active_code_and_expected_detail);
+  RUN_TEST(test_kv_one_shot_writes_while_the_control_holds_the_pump);
   RUN_TEST(test_kv_one_shot_names_a_failed_write);
   RUN_TEST(test_top_steps_hold_every_setpoint_for_the_dwell);
   RUN_TEST(test_top_zero_returns_to_rest_between_thresholds);

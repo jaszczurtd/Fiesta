@@ -21,8 +21,8 @@ static int32_t writtenPwm;
 static bool transferFails;
 
 static void writePwm(int32_t value) { writtenPwm = value; }
-static void enableDrive(bool enabled) { (void)enabled; }
-static bool driveEnabled(void) { return true; }
+static void setValve(bool open) { (void)open; }
+static bool valveOpen(void) { return true; }
 static hal_status_t transfer(uint8_t reg, uint8_t *out, size_t length) {
   const size_t prefix =
       ADJUSTOMETER_FEEDBACK_START - ADJUSTOMETER_EXT_REG_START;
@@ -44,8 +44,8 @@ void setUp(void) {
   static const VP37Callbacks callbacks = {
       .writeQuantityPwm = writePwm,
       .writeTimingPwm = writePwm,
-      .setDriveEnabled = enableDrive,
-      .driveEnabled = driveEnabled,
+      .setStopValveOpen = setValve,
+      .stopValveOpen = valveOpen,
       .adjustometerTransfer = transfer,
   };
   vp37SetupCalibratedPump(&pump, &callbacks);

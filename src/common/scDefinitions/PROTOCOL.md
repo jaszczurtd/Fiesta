@@ -284,53 +284,67 @@ SC_VP37_CAL_RUN    -> SC_OK VP37_CAL_RUN
 
 - **State.** `calibrating` while the ECU measures the stroke, waits to repeat
   an attempt, or has accepted `SC_VP37_CAL_RUN` and not finished it.
-  `ready` once the pump runs with a calibrated stroke. `stopped` when the
-  calibration gave up and the actuator drive stays off.
+  `ready` once the actuator can use its calibrated stroke. `stopped` while
+  the actuator drive is off, including after a run-time shutdown.
 - **Result.** The outcome of the latest attempt: `none` before the first
   one, then `ok`, `already` (the pump was calibrated before), `baseline`
   (the Adjustometer baseline was not ready), `pid` (the position controller
   did not start), `failed` (the sweeps found no qualified stroke),
-  `interrupted` (the engine-speed interlock, the drive or an invalid reading
-  stopped it) or `output` (the actuator outputs are missing).
+  `interrupted` (shaft motion at the end of a forced run, a stop valve
+  check, the drive or an invalid reading stopped the attempt) or `output`
+  (the actuator outputs are missing).
   `attempts` counts the attempts of the current run.
 - **Stored reference.** `stored=1` while flash holds a reference for the next
-  start.
+  start. That record can come from an earlier run if the latest save failed.
 - **Installed stroke.** `source` says where the stroke in use came from:
   `measured` by one sweep without a usable fuel temperature, `learned` from
-  agreeing sweeps (`stored` shows whether flash took it), `reused` from the
-  stored reference, or `none` when the pump runs without one. With a stroke
-  the reply adds `min`, `mid` and `max`, signed Adjustometer frequencies
-  below its baseline, in Hz. With `learned` or `reused` it also adds the
-  reference: the Adjustometer frequencies `rest` and `top` the sweeps
-  measured at rest and at full stroke, in Hz, and the fuel temperature
+  agreeing sweeps, `reused` from the stored reference, or `none` when the
+  pump runs without one. With a stroke
+  the reply adds `min`, `mid` and `max` on the sensor scale: the
+  Adjustometer reading below its baseline, signed. Control works on the
+  stroke between them, 0 to 8192 stroke units. With `learned` or `reused`
+  it also adds the reference: the Adjustometer values `rest` and `top` the
+  sweeps measured at rest and at full stroke, and the fuel temperature
   `ft_x10` in tenths of a degree Celsius. A host ignores keys it does not
   know.
 
-`SC_VP37_CAL_CLEAR` deletes the stored reference. The pump keeps the stroke
-it runs with, and the next start measures a new one. `SC_VP37_CAL_RUN` runs
-the full calibration now. It ignores the stored reference and saves the new
-one as soon as two sweeps agree. A run that fails before that leaves the old
-reference in flash; one stopped by the checks after the save, such as a Hall
-edge or stale feedback, keeps the new one. The ECU stops the pump for the
-run and starts it again with the new stroke. A run that gives up leaves the
-drive off until the next forced run or start.
+`SC_VP37_CAL_CLEAR` deletes only the reference in flash. The current stroke
+stays in use, and the next start measures a new one. With the shaft at rest
+and no demand or actuator PWM, the ECU can briefly close the stop valve for
+the flash write. It rechecks the operating conditions before resuming drive.
+
+`SC_VP37_CAL_RUN` queues a full calibration. Before the first sweep the ECU
+closes the stop valve to stop a running engine and checks that the output
+reads closed. The shaft may still coast. The stop valve stays closed
+throughout the sweeps. The ECU ignores the stored reference and attempts to
+save the new one when two sweeps agree. While the shaft turns, flash retains
+its previous contents. A failure after a successful save leaves the new
+reference in flash.
+
+If the shaft still turns at the end of a forced attempt, the ECU reports
+`state=calibrating result=interrupted` while a retry is pending. The stop
+valve stays closed and actuator PWM stays at zero. Once 500 ms have passed
+without a Hall edge and the retry interval has elapsed, the ECU repeats the
+measurement. A successful forced run reopens the valve with the shaft at
+rest. Ordinary start-up calibration also permits cranking. If all attempts
+fail, the drive stays off until the next forced run or start.
 
 The calibration runs on the core that serves the configurator, so the ECU
 does not answer while an attempt runs: about 1.5 s, up to about 12 s when
 the sweeps time out, and up to 8 s more while the Adjustometer has no
-baseline. A run makes three attempts at most, a second apart, not counting
-those the engine-speed interlock interrupts. A host keeps
-the session, tolerates timeouts in that time, and polls
+baseline. A run makes up to three attempts, at least a second apart. A host
+keeps the session, tolerates timeouts in that time, and polls
 `SC_VP37_CAL_STATUS` until `state` leaves `calibrating`.
 
-Both actions need an authenticated session and an engine at rest: 500 ms
-without a Hall edge. Refusals:
+Both actions require authentication. The ECU can return the following refusals.
 
-- `SC_NOT_READY ENGINE_RUNNING`: the engine turns.
-- `SC_NOT_READY BUSY` (only `SC_VP37_CAL_RUN`): a calibration is already in
-  progress or waits to repeat, or a functional test runs.
-- `SC_NOT_READY STORAGE_FAILED` (only `SC_VP37_CAL_CLEAR`): the flash write
-  failed.
+- `SC_NOT_READY BUSY` for `SC_VP37_CAL_CLEAR` if the shaft is turning, the
+  actuator has a nonzero demand or PWM, or a calibration or functional test
+  is in progress. The ECU leaves the reference in flash.
+- `SC_NOT_READY BUSY` for `SC_VP37_CAL_RUN` while a calibration runs or waits
+  to repeat, or while a functional test runs.
+- `SC_NOT_READY STORAGE_FAILED` for `SC_VP37_CAL_CLEAR` if the flash write
+  fails.
 
 While the ECU calibrates, it refuses functional tests with
 `SC_NOT_READY BUSY` and bench console test commands with a message. The

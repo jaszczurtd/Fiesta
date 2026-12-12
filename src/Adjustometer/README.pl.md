@@ -2,14 +2,14 @@
 
 [English](README.md) · [Architektura](../../ARCHITECTURE.pl.md)
 
-Czujnik położenia nastawnika pompy VP37, przekazujący do ECU pomiar oparty
-na częstotliwości przez I2C.
+Czujnik położenia nastawnika pompy VP37, przekazujący do ECU przez I2C
+położenie wyznaczone ze stosunku cewek czujnika.
 
 ## Zasilanie i kolejność startu
 
-1. Sprawdź [połączenia płytki](../../Fiesta_pcbs/vp37_adjustometer/adjustometer/README.pl.md). Potrzebne są 5 V i 12 V ze wspólną masą; regulator 8 V zasila tylko oscylator. Odłącz zewnętrzne 5 V przed zasileniem RP2040-Zero przez USB.
-2. Wyłącz napęd ECU i zaczekaj na zatrzymanie mechanizmu. Uruchom lub zresetuj Adjustometer.
-3. Zaczekaj na ważny pomiar bazowy przy położeniu bliskim zera. Dopiero wtedy zresetuj ECU, które rozpocznie kalibrację skoku.
+1. Sprawdź [połączenia płytki](../../Fiesta_pcbs/vp37_adjustometer/adjustometer/README.pl.md). Płytka potrzebuje 5 V. Wejście 12 V zasila tylko pomiar napięcia zasilania, który służy diagnostyce; pomiar położenia działa bez niego. Masa musi być wspólna; odłącz zewnętrzne 5 V przed zasileniem modułu przez USB.
+2. Uruchom lub zresetuj Adjustometer. Gotowość zgłasza po kilku milisekundach, w dowolnym położeniu nastawnika.
+3. Zresetuj ECU, które rozpocznie kalibrację skoku.
 
 Otwarcie lub zamknięcie USB CDC może zresetować płytkę; wtedy zachowaj tę samą kolejność.
 Brak sygnału zeruje publikowany pomiar, więc samo zero nie potwierdza poprawnego sprzężenia.
@@ -29,63 +29,100 @@ otwórz folder `src/Adjustometer`. Zadanie `Project: Build` buduje firmware, a `
 Upload` sprawdza tożsamość modułu i wgrywa obraz. Dla płytki już w BOOTSEL wybierz zamiast
 niego `Project: Upload (UF2 / BOOTSEL)`.
 
+Moduł ma w `device_tree.json` dwa montaże: domyślny `rp2040-zero` oraz `rp2350-zero` dla
+RP2350-Zero w tym samym gnieździe. Drugi wybierasz przez `--assembly`, jak pokazuje instrukcja
+builda.
+
 Przy zmianie częstotliwości PWM zbuduj zgodne obrazy ECU i Adjustometera. Manifest dla
 SerialConfiguratora przygotuj osobno według instrukcji builda. Monitor portu używa USB CDC;
 pamiętaj o kolejności resetów powyżej.
 
 ## Pomiar
 
-Cewki czujnika pompy są elementem rezonansowym zmodyfikowanego generatora
-Hartleya. Częstotliwość zmienia się w przybliżeniu w zakresie 22-37 kHz wraz
-z położeniem nastawnika. Sprzętowy pomiar okresów w JaszczurHAL dostarcza bloki
-32 pełnych okresów. Adjustometer składa cztery bloki w okno 128 okresów. RP2040 zapisuje
-znaczniki czasu przez PIO i DMA, bez przerwania GPIO na każde zbocze. Wartość
-`PULSE` jest modułem odchylenia filtrowanej częstotliwości od ustalonego zera,
-z histerezą w pobliżu zera. Kalibracja położenia i kompensacja sterowania
-należą do ECU. ECU i VP37TestBench biorą położenie z filtrowanej
-częstotliwości i baseline tej samej ramki, jako baseline minus częstotliwość:
-zachowuje ono znak i nie ma podtrzymania zera. `PULSE` pozostaje wartością
-diagnostyczną.
+Ten firmware pasuje do płytki, która steruje cewkami czujnika bezpośrednio (schemat
+w `Fiesta_pcbs/vp37_adjustometer/`). Nie działa na wcześniejszej płytce z generatorem.
 
-Po ustaleniu poziomu odniesienia (baseline) okno przesuwa się co 32 okresy
-(`ADJUSTOMETER_SLIDING_WINDOW`, domyślnie 1), a publikowana częstotliwość to średnia ważona
-czasem z surowych okien z dokładnie jednego okresu PWM nastawnika
-(`ADJUSTOMETER_PWM_FILTER_US`, domyślnie okres `VP37_PWM_FREQUENCY_HZ` z
-`src/common/vp37_drive_config.h`, wspólnego z ECU). Uśrednienie po jednym okresie PWM znosi
-tętnienie, wywołane przez napęd PWM, bez opóźnienia filtru rekurencyjnego: skok ustala się w
-jednym okresie, a rampa spóźnia się o pół okresu, 2,5 ms przy domyślnych 200 Hz. Zmianę
-częstotliwości PWM trzeba podać obu firmware'om. `ADJUSTOMETER_PWM_FILTER_US=0` przywraca
-ułamkowy EMA przesuwanego okna (waga 71/1024, wyjście z zera po ośmiu krótkich
-aktualizacjach). Ustalanie baseline zachowuje pierwotne tempo i całkowitoliczbowy EMA.
+Firmware podaje na oba końce cewek czujnika pompy prostokąt 12,019 kHz
+w przeciwfazie. Skan ADC próbkuje jeden sterowany koniec i punkt wspólny cewek.
+Sterowany koniec dochodzi do przetwornika przez dzielnik; `EXCITATION_DIVIDER_NUM`
+i `EXCITATION_DIVIDER_DEN` w `hardwareConfig.h` go odwracają i muszą pasować
+do rezystorów na płytce, inaczej kontrola średnich opisana niżej odrzuca każde
+okno. Firmware wykrywa oba sygnały na częstotliwości wzbudzenia i dzieli wskaz punktu
+wspólnego przez wskaz sterowanego końca. Pierścień zwarty przesuwa ten zespolony
+stosunek po prostej, więc położeniem jest rzut stosunku na tę prostą
+(`ADJUSTOMETER_DETECTION_AXIS_DEG`). Amplituda wzbudzenia, napięcie zasilania
+i wszystko, co wspólne dla obu węzłów, skraca się w stosunku. Składowa
+w poprzek prostej nie zmienia położenia; log diagnostyczny pokazuje ją jako `x`.
+
+Przetwornik bierze przez DMA na zmianę sterowany koniec i punkt wspólny,
+próbkę każdego co 4 us; każda konwersja służy położeniu. W jednym oknie
+uśredniania mieści się 60 okresów wzbudzenia w 1248 próbkach, więc okres trwa
+20,8 próbki, a chwile próbkowania odwiedzają 104 równo rozłożone miejsca
+okresu, zanim się powtórzą. Blok skanu z 208 próbek mieści dwa takie cykle.
+Całe cykle odrzucają średnią wejść i harmoniczne, które przy całkowitej
+liczbie próbek na okres nakładałyby się na częstotliwość wzbudzenia. Każdy
+blok jest odniesiony do własnej fazy wzbudzenia, więc wynik nie zależy od
+fazy, w której akurat wystartowały PWM i przetwornik.
+
+Temperatura paliwa i napięcie zasilania dzielą przetwornik ze skanem. Co
+`ADJUSTOMETER_AUX_PERIOD_MS` (250 ms) skan zatrzymuje się na mniej niż jeden
+blok, firmware czyta oba wejścia, a nowy skan rusza na siatce czasu
+poprzedniego.
+
+Stosunek nie jest proporcjonalny do drogi pierścienia. Stałe
+`ADJUSTOMETER_AXIS_*` w `config.h` wyginają oś położenia między krańcami skoku
+tak, żeby odpowiadała skali wcześniejszej płytki z generatorem, a mapy
+i nastawy ECU odnosiły się do tych samych położeń fizycznych.
+`ADJUSTOMETER_COUNTS_PER_UNIT` ustala skalę: domyślnie skok ma około 8200
+jednostek, blisko tego, co wcześniej dawał w hercach. Stałe pochodzą z jednej pompy na
+stanowisku; inny czujnik może wymagać własnych.
+
+Ramka danych niesie położenie w polach częstotliwości jako 32768 minus
+położenie. Pole filtrowane obejmuje sześć ostatnich bloków skanu, czyli jeden
+okres napędu VP37 (`ADJUSTOMETER_PWM_FILTER_US`, domyślnie jeden okres
+`VP37_PWM_FREQUENCY_HZ` z `src/common/vp37_drive_config.h`, wspólnego z ECU).
+Uśrednianie po okresie napędu znosi tętnienie, które PWM nakłada na nastawnik,
+oraz harmoniczne napędu przenikające na przewody czujnika w pobliżu
+częstotliwości wzbudzenia. Pole surowe obejmuje nowszą połowę okna, 2,5 ms,
+i ich nie znosi. Nowy wynik pojawia się z każdym blokiem, co 0,83 ms.
+Zmianę częstotliwości napędu trzeba podać obu buildom firmware. Pole baseline
+ma stałą wartość 32768. ECU i VP37TestBench biorą położenie jako baseline minus
+wartość filtrowana; `PULSE` to moduł tej różnicy i pozostaje wartością
+diagnostyczną. Kalibracja i kompensacja napędu należą do ECU.
+
 `ADJUSTOMETER_FEEDBACK_MIN_PUBLISH_MS` pozwala ustalić minimalny odstęp publikacji I2C;
 domyślnie wynosi zero, a zmiany statusu są publikowane od razu. Snapshot w HAL zapewnia
 spójność odczytu I2C podczas publikacji nowych pomiarów.
 
-Układ wykorzystuje ideę pomiaru rezonansowego znaną z VP37/EDC15, z zewnętrznym
-RP2040 i cyfrowym I2C. Nie odwzorowuje elektroniki OEM ani nie podaje dawki
-w mg/skok. Temperatura paliwa i napięcie są raportowane osobno; nie zmieniają
-częstotliwości ani baseline. PCB i schemat są w `Fiesta_pcbs/vp37_adjustometer/`.
+Moduł nie odwzorowuje elektroniki OEM ani nie podaje dawki w mg/skok. Temperatura
+paliwa i napięcie są raportowane osobno; nie zmieniają położenia.
 
 Bieżący ECU wymaga
 30-bajtowego bloku `0x17..0x34`. Oba moduły muszą go obsługiwać.
 
 ## Start i poprawność sygnału
 
-Przed włączeniem pomiaru program czeka `ADJUSTOMETER_WARMUP_MS` (500 ms).
-Ustalanie baseline trwa co najmniej 80 ms, dopuszcza wymuszony lock po 250 ms
-i wymaga sześciu stabilnych okien w granicach 12 Hz. Dodatkowa weryfikacja trwa
-1000 ms; dryf powyżej 500 Hz ponawia ustalanie zera. ECU może kalibrować zakres
-dopiero po uzyskaniu gotowości czujnika.
+Wzbudzenie i skan startują zaraz po rejestrach I2C, bez rozgrzewki, a nastawnik
+może stać w dowolnym położeniu. `BASELINE_PENDING` gaśnie z pierwszym ważnym
+oknem, około 6 ms po starcie, i już nie wraca.
 
-Podtrzymanie zera (zero hold) włącza się w granicach 40 Hz, a zwalnia po przekroczeniu 50 Hz przez
-dwa kolejne okna o tym samym znaku. Utrata sygnału jest wykrywana po trzech
-okresach filtrowanej częstotliwości od ostatniego pełnego bloku pomiarowego,
-z ograniczeniem do 10-200 ms. Błąd przechwytywania okresów odrzuca niepełne okno i unieważnia
-pomiar; po przepełnieniu lub błędzie peryferium pomiar uruchamia się ponownie
-po 100 ms. Ustalony baseline zostaje zachowany; przerwana weryfikacja
-podczas startu rozpoczyna się ponownie. Przy utracie sygnału pulse
-wynosi zero i ustawiany jest `SIGNAL_LOST`; odbiorca musi sprawdzać status
-oraz aktualność pomiaru.
+Okno jest ważne przy trzech warunkach: amplituda sterowanego końca mieści się
+między `ADJUSTOMETER_EXCITATION_MIN` a `ADJUSTOMETER_EXCITATION_MAX`, średnie
+obu węzłów zgadzają się w granicach `ADJUSTOMETER_MEAN_MISMATCH_MAX`, a moduł
+stosunku pozostaje poniżej 0,9. Razem wykrywają zatrzymane wzbudzenie, przerwany
+przewód punktu wspólnego, który zostawia ten pin w połowie zasilania, oraz
+przerwane albo zwarte uzwojenie, przy którym jeden koniec zmienia się w całym
+zakresie zasilania albo punkt wspólny idzie za nim. Progi z `config.h` pochodzą
+z nagrań jednej pompy na stanowisku; log diagnostyczny pokazuje amplitudę jako `e`.
+
+Nieważne okno albo 10 ms bez nowego ważnego okna ustawia `SIGNAL_LOST` i zeruje
+`PULSE`. Zamiast bloku skanu pominiętego przez firmware w oknie zostaje blok
+z poprzedniego okresu napędu, więc wyniki napływają dalej, a tętnienie napędu
+nadal się znosi. Przerwa na wejścia pomocnicze kosztuje w ten sposób jeden
+blok. Przerwa trzech bloków zaczyna okno od nowa, a ostatnia próbka pozostaje
+opublikowana.
+Po usterce położenie wraca jedno okno po pierwszym dobrym bloku. Błąd skanu wznawia pomiar po 100 ms. Odbiorca musi
+sprawdzać status i świeżość.
 
 ## I2C i czujniki pomocnicze
 
@@ -97,9 +134,9 @@ odczytu; znaczniki sekwencji i kontrola świeżości w ECU pozostają aktywne. W
 | Rejestry | Przeznaczenie |
 | --- | --- |
 | `0x00..0x04` | Zarezerwowane; bez danych pomiarowych. |
-| `0x05..0x12` | Spójna diagnostyka w wersji 2: częstotliwość po filtrze, baseline, temperatura RP2040 i flagi poprawności. |
+| `0x05..0x12` | Spójna diagnostyka w wersji 2: wartość położenia po filtrze, baseline, temperatura RP2040 i flagi poprawności. |
 | `0x13..0x16` | Zarezerwowane. |
-| `0x17..0x34` | Spójne dane regulatora, w tym surowa częstotliwość i aktualność pomiaru. |
+| `0x17..0x34` | Spójne dane regulatora, w tym surowa wartość położenia i aktualność pomiaru. |
 
 ECU i VP37TestBench przyjmują ramki sterowania w wersjach 1 i 2 pod `0x17`.
 Adjustometer wysyła wersję 2. Najpierw zaktualizuj ECU lub VP37TestBench:
@@ -107,7 +144,7 @@ starszy odbiornik odrzuca nową ramkę. Wersja 2 zachowuje układ 30 bajtów,
 a w bajcie 5 zapisuje temperaturę w stopniach C plus 40 (`-20 C` daje `20`).
 Wersja 1 przechowuje stopnie C bez znaku. Pięciobajtowy odczyt nie jest już
 obsługiwany. Czytnik diagnostyki
-wymaga wersji 2 i oblicza odchylenie ze znakiem jako częstotliwość po filtrze
+wymaga wersji 2 i oblicza odchylenie ze znakiem jako wartość po filtrze
 minus baseline z tego samego odczytu. Odrzucenie innej wersji diagnostyki
 nie wpływa na odczyt ramki sterowania.
 
@@ -134,12 +171,16 @@ kompensacji, po starcie równy 1, oraz niższy limit dodatniej korekty regulator
 Napięcie jest kodowane w 0,1 V.
 Dzielnik `47k / 10k` ogranicza pomiar ADC do około 18,8 V przy zakresie 3,3 V,
 choć pole protokołu mieści 25,5 V. Osobny EMA dla ADC nadaje nowej próbce wagę 1/8.
+Przeliczenie zakłada 3,3 V, a odniesieniem ADC jest własny stabilizator modułu,
+więc napięcie zawiera tolerancję tego stabilizatora. ECU używa go do
+diagnostyki; napęd nastawnika skaluje własny dzielnik ECU i tylko on decyduje,
+czy może ruszyć kalibracja startowa. `VOLTAGE_BAD` jedynie informuje.
 
 | Maska statusu | Znaczenie |
 | --- | --- |
-| `0x01` | `SIGNAL_LOST`: brak zboczy generatora. |
+| `0x01` | `SIGNAL_LOST`: brak ważnego pomiaru położenia. |
 | `0x02` | `FUEL_TEMP_BROKEN`: niewiarygodny odczyt NTC. |
-| `0x04` | `BASELINE_PENDING`: ustalanie lub weryfikacja zera trwa. |
+| `0x04` | `BASELINE_PENDING`: nie opublikowano jeszcze ważnego okna. |
 | `0x08` | `VOLTAGE_BAD`: napięcie poza 8-15 V. |
 
 Bity mogą występować razem. Bity 0, 1 i 2 diagnostycznego `EXT_FLAGS` oznaczają
@@ -149,17 +190,18 @@ z trzema poprawnymi pomiarami. Ta próbka jest niezależna od odczytu regulatora
 
 ## Podział pracy między rdzenie
 
-Core 0 inicjalizuje czujniki, odbiera dane pomiarowe co 1 ms i publikuje szybkie
-dane. Core 1 odczytuje ADC co 10 ms, publikuje
-rozszerzenie diagnostyczne, obsługuje LED i USB. Temperaturę układu i logi
-odświeża co 250 ms. Zapis USB ma zerowy timeout i może pomijać tekst, jeśli host
+Core 0 inicjalizuje czujniki, odbiera każdy gotowy blok skanu, co 0,83 ms, czyta wejścia
+pomocnicze między dwoma skanami i publikuje szybkie dane. Core 1 przelicza te odczyty,
+co 10 ms publikuje rozszerzenie diagnostyczne, obsługuje LED i USB. Logi odświeża co 250 ms.
+Skan zajmuje przetwornik, więc temperatura układu jest zgłaszana jako niedostępna. Zapis USB ma zerowy timeout i może pomijać tekst, jeśli host
 nie odbiera danych; publikacja pomiaru działa niezależnie.
 
 ## Kod i testy
 
 | Pliki | Odpowiedzialność |
 | --- | --- |
-| `sensors.c / sensors.h` | Częstotliwość, EMA, baseline, zero hold, ADC i spójny pomiar w pamięci. |
+| `adjustometer_ratio.c / adjustometer_ratio.h` | Detekcja synchroniczna stosunku cewek z ramek skanu, oś położenia i kontrola wiarygodności. |
+| `sensors.c / sensors.h` | Wzbudzenie cewek, skan ADC, okno uśredniania, pomocnicze ADC i spójny pomiar w pamięci. |
 | `telemetry.c / telemetry.h` | Publikacja spójnych bloków pomiaru i diagnostyki I2C. |
 | `start.c / start.h` | Przenośny start aplikacji i praca rdzeni. |
 | `led.c / led.h` | Sygnalizacja statusu. |
@@ -167,7 +209,7 @@ nie odbiera danych; publikacja pomiaru działa niezależnie.
 | `config.h`, `hardwareConfig.h` | Czasy, progi i parametry analogowe. |
 | `../common/adjustometer_feedback.h` | Wspólna reprezentacja pomiaru i kodowanie protokołu. |
 
-Testy hostowe sprawdzają pomiar, dryf baseline, zero hold, utratę sygnału, LED
+Testy hostowe sprawdzają wyznaczanie położenia, usterki okablowania, obsługę okna, utratę sygnału, LED
 i przeplatanie odczytów z publikacją rejestrów. Testy ECU obejmują dekodowanie,
 aktualność próbek, zawijanie czasu, ponowienia i wyłączenie sterowania.
 

@@ -8,6 +8,7 @@
  */
 
 #include "../common/vp37/vp37.h"
+#include "ecuPersistence.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -15,15 +16,15 @@ extern "C" {
 
 /**
  * @brief The ECU's board services: the PWM channels without the DTC store,
- * the PCF8574 enable output, the engine speed guard, the watchdog and the
+ * the stop valve on PCF8574 P7, the engine speed guard, the watchdog and the
  * bench test context.
  */
 const VP37Callbacks *vp37AdapterCallbacks(void);
 
 /** @brief Where the pump stands for the configurator. */
 typedef enum {
-  /** Core 0 holds the pump: a calibration attempt runs, a repeat waits for a
-   * still engine, or a forced calibration waits for core 1 to let go. */
+  /** Core 0 holds the pump: a calibration attempt runs, a repeat waits for
+   * its turn, or a forced calibration waits for core 1 to let go. */
   VP37_ADAPTER_CAL_CALIBRATING = 0,
   VP37_ADAPTER_CAL_READY,  /**< Core 1 runs the calibrated pump. */
   VP37_ADAPTER_CAL_STOPPED /**< Core 1 holds a pump that does not run: its
@@ -40,9 +41,9 @@ typedef struct {
   /** Source of the axis installed by the latest attempt that ended a run;
    * VP37_CAL_SOURCE_NONE when that run left the pump stopped. */
   VP37CalibrationSource source;
-  int32_t min;    /**< Installed bottom of the stroke [Hz]. */
-  int32_t middle; /**< Installed middle of the stroke [Hz]. */
-  int32_t max;    /**< Installed top of the stroke [Hz]. */
+  int32_t min;    /**< Installed bottom of the stroke [sensor units]. */
+  int32_t middle; /**< Installed middle of the stroke [sensor units]. */
+  int32_t max;    /**< Installed top of the stroke [sensor units]. */
   /** Reference behind a learned or reused axis: resting and top
    * Adjustometer frequencies [Hz] and their fuel temperature [0.1 C]. */
   int32_t restHz;
@@ -54,14 +55,20 @@ typedef struct {
  * @brief Run the first start-up attempt: check the drive outputs, install the
  * board services, wait for the Adjustometer baseline and calibrate the stroke.
  * @param pump Pump owned by core 0 since power-up.
- * @return VP37_INIT_OUTPUT_UNAVAILABLE without both PWM channels, which also
- * raises DTC_PWM_CHANNEL_NOT_INIT; otherwise the VP37_initWithCalibration()
- * result.
- * @note Core 0, once, before core 1 controls the pump. vp37AdapterService()
- * repeats an attempt ECU_VP37_START_RETRY_MS after the last one, once the
- * engine is still for the interlock (RPM_calibrationAllowed()). A calibration
- * the interlock interrupted repeats without limit; any other failed or
- * interrupted calibration ECU_VP37_START_RETRIES times at most. Without a
+ * @return VP37_INIT_OUTPUT_UNAVAILABLE if a PWM channel or Hall IRQ is
+ * unavailable. These faults raise DTC_PWM_CHANNEL_NOT_INIT and
+ * DTC_RPM_IRQ_INIT_FAIL respectively. Otherwise returns the pump's result.
+ * @note Core 0, once, before core 1 controls the pump. Every attempt closes
+ * the stop valve and calibrates only while the valve output reads back
+ * closed, so the pump delivers no fuel; engine rotation (cranking, towing)
+ * does not stop it and only prints a console warning. The valve opens after
+ * a qualified axis and a live Hall check at or below RPM_MAX_EVER.
+ * An overspeed raises P0219. vp37AdapterService() repeats a failed or
+ * interrupted attempt ECU_VP37_START_RETRY_MS after the last one,
+ * ECU_VP37_START_RETRIES times at most. An attempt that ends with the ECU
+ * supply outside VP37_calibrationSupplyValid() costs no repeat: the next one
+ * waits until the supply is back and follows ECU_VP37_START_RETRY_MS later,
+ * so an ECU started from USB calibrates once the rail comes up. Without a
  * repeat the pump goes to core 1, running or stopped.
  */
 VP37InitStatus vp37AdapterStartupBegin(VP37Pump *pump);
@@ -72,7 +79,9 @@ VP37InitStatus vp37AdapterStartupBegin(VP37Pump *pump);
  * @note Core 0, every loop pass after vp37AdapterStartupBegin(). An attempt
  * blocks this core for its duration, as the first one does: about 1.5 s for
  * the full sweeps, up to about 12 s when their windows time out, and up to
- * 8 s more while the Adjustometer baseline is not ready.
+ * 8 s more while the Adjustometer baseline is not ready. Between the attempts,
+ * and while a repeat waits for the ECU supply, core 0 keeps reading the
+ * Adjustometer through VP37_monitorAdjustometer().
  */
 void vp37AdapterService(VP37Pump *pump);
 
@@ -107,20 +116,43 @@ hal_status_t vp37AdapterCancelStartup(VP37Pump *pump);
 
 /**
  * @brief Ask for a calibration that ignores the stored reference.
- * @return HAL_OK when queued, HAL_EPERM unless the engine has been still for
- * the calibration interlock, HAL_EBUSY while a calibration is in progress or
+ * @return HAL_OK when queued, HAL_EBUSY while a calibration is in progress or
  * a test runs.
- * @note Core 0. Core 1 stops the pump at its next pass; core 0 then learns
- * the axis from agreeing sweeps and stores it, with the repeats of a start-up.
- * A failed run keeps the earlier record and leaves the pump stopped.
+ * @note Core 0 closes the fuel valve as it accepts the request. Core 1
+ * stops the actuator at its next pass. Core 0 learns the axis with P7 closed.
+ * If the shaft still turns at handover, P7 stays low and the next attempt
+ * waits for standstill. A storage write requires standstill as well.
  */
 hal_status_t vp37AdapterRequestCalibration(void);
 
 /**
+ * @brief Run a configurator storage operation with pump outputs safe.
+ * @param operation Synchronous storage callback on core 0.
+ * @param user Context passed to the callback, may be NULL.
+ * @return HAL_EBUSY during engine rotation, calibration, a test that drives
+ * the demand or active drive, or when core 1 cannot grant an idle interval.
+ * Otherwise the storage operation's status.
+ * @note A ready pump at zero demand closes its valve for the write.
+ * It resumes only after verifying fresh position feedback, supply, unchanged
+ * Hall edge count and valve readback.
+ */
+hal_status_t vp37AdapterExecuteParked(ecu_persistence_operation_fn operation,
+                                      const void *user);
+
+/** @brief Run a core-0 service in the same parked interval, without holding
+ * the storage mutex. Its writes must use ecuPersistenceExecute().
+ * @param operation Synchronous service to run, e.g. flushing queued DTCs.
+ * @param user Context passed to the service, may be NULL.
+ * @return Service status or HAL_EBUSY if the pump cannot be parked.
+ */
+hal_status_t vp37AdapterWhileParked(ecu_persistence_operation_fn operation,
+                                    const void *user);
+
+/**
  * @brief Delete the stored reference; the next start learns it again.
- * @return HAL_OK (also when there was none), HAL_EPERM unless the engine has
- * been still for the calibration interlock, or the storage failure.
- * @note Core 0. The running pump keeps its axis.
+ * @return Status of vp37AdapterExecuteParked(), HAL_OK also for an absent
+ * record.
+ * @note Core 0. A parked pump keeps its calibrated axis.
  */
 hal_status_t vp37AdapterClearCalibration(void);
 
@@ -134,9 +166,9 @@ hal_status_t vp37AdapterClearCalibration(void);
 void vp37AdapterReadCalibration(const VP37Pump *pump, VP37AdapterCalInfo *out);
 
 /**
- * @brief Copy the fuel temperature and supply of a new Adjustometer frame from
- * the published status into F_FUEL_TEMP and F_VOLTS, and report lasting fuel
- * sensor and supply faults.
+ * @brief Copy the fuel temperature of a new Adjustometer frame from the
+ * published status into F_FUEL_TEMP, and report lasting fuel sensor and
+ * supply faults.
  * @param pump Pump; only its published status is read.
  * @note Core 0, every loop pass: the control core never waits on the global
  * values. Without a valid fuel temperature (sensor fault, lost link, no frame
@@ -148,7 +180,8 @@ void vp37AdapterReadCalibration(const VP37Pump *pump, VP37AdapterCalInfo *out);
  * DTC_SYSTEM_VOLTAGE_MALFUNCTION, VP37_SUPPLY_FAULT_OVERVOLTAGE:
  * DTC_SYSTEM_VOLTAGE_HIGH, VP37_SUPPLY_FAULT_ADJUSTOMETER:
  * DTC_ADJ_VOLTAGE_BAD); the first status without it clears the active flag. A
- * stopped pump neither raises nor clears them.
+ * stopped pump neither raises nor clears them. F_VOLTS comes from the ECU's
+ * own divider (readMediumValues()), never from the Adjustometer.
  */
 void vp37AdapterPublish(const VP37Pump *pump);
 

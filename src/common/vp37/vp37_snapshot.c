@@ -128,7 +128,7 @@ void VP37_publish(VP37Pump *self) {
       ((self->feedback.lastStatus &
         (ADJ_STATUS_SIGNAL_LOST | ADJ_STATUS_BASELINE_PENDING)) == 0U);
   // Built from the fields alone: a struct copy would carry its padding.
-  const uint32_t statusWords[VP37_STATUS_WORDS] = {
+  uint32_t statusWords[VP37_STATUS_WORDS] = {
       [VP37_STATUS_WORD_FLAGS] =
           (self->vp37Initialized ? VP37_STATUS_INITIALIZED : 0U) |
           (fuelTempValid ? VP37_STATUS_FUEL_TEMP_VALID : 0U) |
@@ -144,7 +144,13 @@ void VP37_publish(VP37Pump *self) {
       [VP37_STATUS_WORD_POSITION_MIN] =
           ((VP37Word){.position = self->feedback.adjustMin}).bits,
       [VP37_STATUS_WORD_POSITION_MAX] =
-          ((VP37Word){.position = self->feedback.adjustMax}).bits};
+          ((VP37Word){.position = self->feedback.adjustMax}).bits,
+      [VP37_STATUS_WORD_FUEL_TEMP_FAULT_SINCE] =
+          self->feedback.fuelTempFaultSinceMs};
+  for (uint32_t i = 0U; i < VP37_SUPPLY_FAULT_COUNT; i++) {
+    statusWords[VP37_STATUS_WORD_SUPPLY_FAULT_SINCE + i] =
+        self->supply.faultSinceMs[i];
+  }
 #if VP37_TELEMETRY_ENABLED
   VP37_buildTelemetry(self, &s_telemetryStaging.value);
 #endif
@@ -225,6 +231,11 @@ static hal_status_t VP37_copyPublished(const VP37Pump *self,
   return status;
 }
 
+JB_STATIC_ASSERT((VP37_SUPPLY_FAULT_COUNT == 3U) &&
+                     (VP37_SUPPLY_FAULT_MASK ==
+                      ((1U << VP37_SUPPLY_FAULT_COUNT) - 1U)),
+                 "the status publishes one run start per supply fault bit");
+
 /** @brief The status the published words describe. */
 static void VP37_decodeStatus(const uint32_t *words, VP37Status *out) {
   out->initialized =
@@ -239,6 +250,10 @@ static void VP37_decodeStatus(const uint32_t *words, VP37Status *out) {
                                  VP37_STATUS_SUPPLY_FAULT_SHIFT) &
                                 VP37_SUPPLY_FAULT_MASK);
   out->supplyVolts = VP37_bitsFloat(words[VP37_STATUS_WORD_SUPPLY]);
+  out->fuelTempFaultSinceMs = words[VP37_STATUS_WORD_FUEL_TEMP_FAULT_SINCE];
+  for (uint32_t i = 0U; i < VP37_SUPPLY_FAULT_COUNT; i++) {
+    out->supplyFaultSinceMs[i] = words[VP37_STATUS_WORD_SUPPLY_FAULT_SINCE + i];
+  }
 }
 
 hal_status_t VP37_readStatus(const VP37Pump *self, VP37Status *out) {

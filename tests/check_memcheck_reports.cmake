@@ -4,6 +4,9 @@
 # the log must end with a summary that names the failed test and repeats its
 # failure line, and must leave out the reports of passing tests.
 cmake_minimum_required(VERSION 3.16)
+# Start from an empty directory: a fixture left by a run with another
+# generator cannot be configured again.
+file(REMOVE_RECURSE "${OUTPUT_DIR}")
 file(MAKE_DIRECTORY "${OUTPUT_DIR}/source")
 file(WRITE "${OUTPUT_DIR}/source/fixture.c" [=[
 #include <stdio.h>

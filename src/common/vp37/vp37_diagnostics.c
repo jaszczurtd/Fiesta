@@ -23,7 +23,7 @@ static hal_status_t printDiagnostic(const void *record, void *context) {
   (void)memcpy(&event, record, sizeof(event));
   const unsigned long timeUs = (unsigned long)event.timeUs;
   switch ((VP37DiagnosticCode)event.code) {
-  case VP37_DIAG_ENABLED:
+  case VP37_DIAG_STOP_VALVE:
     deb("vp37 enable requested: %u us:%lu", (unsigned)event.value, timeUs);
     break;
   case VP37_DIAG_COMM_TIMEOUT:

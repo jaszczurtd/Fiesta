@@ -294,9 +294,9 @@ static const char *const k_strings_en[SC_I18N_KEY_COUNT] = {
     [SC_I18N_VP37_CAL_LOAD_FAILED_FMT] = "Failed to read the calibration: %s",
     [SC_I18N_VP37_CAL_STATE_CALIBRATING] =
         "Calibrating: the pump waits for the result",
-    [SC_I18N_VP37_CAL_STATE_READY] = "Calibrated: the pump runs",
+    [SC_I18N_VP37_CAL_STATE_READY] = "Calibrated. The actuator drive is ready",
     [SC_I18N_VP37_CAL_STATE_STOPPED] =
-        "Not calibrated: the actuator drive is off",
+        "Pump stopped. The actuator drive is off",
     [SC_I18N_VP37_CAL_NO_ATTEMPT] = "Last attempt: none yet",
     [SC_I18N_VP37_CAL_RESULT_FMT] = "Last attempt: %s (attempt %u)",
     [SC_I18N_VP37_CAL_RESULT_OK] = "succeeded",
@@ -306,17 +306,19 @@ static const char *const k_strings_en[SC_I18N_KEY_COUNT] = {
     [SC_I18N_VP37_CAL_RESULT_PID] = "the position controller did not start",
     [SC_I18N_VP37_CAL_RESULT_FAILED] = "the sweeps found no consistent stroke",
     [SC_I18N_VP37_CAL_RESULT_INTERRUPTED] =
-        "interrupted by the engine, the drive or a bad reading",
+        "interrupted by shaft motion at the end of a forced run, a stop "
+        "valve check, the drive or a bad reading",
     [SC_I18N_VP37_CAL_RESULT_OUTPUT] = "the actuator outputs are missing",
     [SC_I18N_VP37_CAL_SOURCE_FMT] = "Stroke in use: %s",
     [SC_I18N_VP37_CAL_SOURCE_NONE] = "none",
     [SC_I18N_VP37_CAL_SOURCE_MEASURED] = "measured at this start, not saved",
-    [SC_I18N_VP37_CAL_SOURCE_LEARNED] = "measured at this start and saved",
+    [SC_I18N_VP37_CAL_SOURCE_LEARNED] = "measured from matching sweeps",
     [SC_I18N_VP37_CAL_SOURCE_REUSED] = "taken from the saved reference",
     [SC_I18N_VP37_CAL_AXIS_FMT] = "MIN %d Hz    MID %d Hz    MAX %d Hz",
-    [SC_I18N_VP37_CAL_STORED_YES] = "Saved for the next start: yes",
-    [SC_I18N_VP37_CAL_STORED_NO] = "Saved for the next start: no, the next "
-                                   "start measures the stroke again",
+    [SC_I18N_VP37_CAL_STORED_YES] =
+        "Flash holds a reference for the next start",
+    [SC_I18N_VP37_CAL_STORED_NO] =
+        "Flash has no reference. The next start measures the stroke again",
     [SC_I18N_VP37_CAL_REFERENCE_FMT] =
         "Reference of this stroke: rest %d Hz, top %d Hz, fuel %.1f °C",
     [SC_I18N_VP37_CAL_HZ_NOTE] =
@@ -330,8 +332,10 @@ static const char *const k_strings_en[SC_I18N_KEY_COUNT] = {
         "Delete the saved reference? The pump keeps its stroke until the next "
         "start, which measures a new one.",
     [SC_I18N_VP37_CAL_CONFIRM_RUN] =
-        "Calibrate now? The pump stops for the sweeps, and the ECU does not "
-        "answer for a few seconds.",
+        "Force calibration? The ECU will close the stop valve to stop a "
+        "running engine before the first sweep. If the shaft is still "
+        "turning afterward, the valve stays closed until the shaft stops "
+        "and a repeat succeeds.",
     [SC_I18N_VP37_CAL_CLEARED] = "Saved reference deleted.",
     [SC_I18N_VP37_CAL_RUN_STARTED] =
         "Calibration started, waiting for the ECU...",
@@ -343,13 +347,16 @@ static const char *const k_strings_en[SC_I18N_KEY_COUNT] = {
     [SC_I18N_VP37_CAL_TIMEOUT] =
         "The ECU did not report a finished calibration in time.",
     [SC_I18N_VP37_CAL_BUSY] = "a calibration or a test is in progress",
+    [SC_I18N_VP37_CAL_CLEAR_BUSY] =
+        "the shaft is turning, the actuator drive is active, or a calibration "
+        "or test is in progress",
     [SC_I18N_VP37_CAL_STORAGE_FAILED] = "the flash write failed",
     [SC_I18N_VP37_CAL_NOTE] =
-        "Both actions need the engine stopped. Resetting deletes only the "
-        "saved values: the pump keeps running with its stroke, and the next "
-        "start measures a new one. Forcing a calibration measures the stroke "
-        "now and saves it when two sweeps agree; if it gives up, the actuator "
-        "drive stays off until the next forced calibration or start.",
+        "Stop the engine and release the pedal before deleting the reference. "
+        "The next start measures a new stroke. Forced calibration cuts fuel "
+        "throughout the sweeps. If the shaft continues to turn, the ECU waits "
+        "for 500 ms without a Hall edge before repeating the measurement. "
+        "If calibration gives up, the drive stays off.",
 };
 
 /*
@@ -657,9 +664,10 @@ static const char *const k_strings_pl[SC_I18N_KEY_COUNT] = {
         "Odczyt kalibracji nie powiódł się: %s",
     [SC_I18N_VP37_CAL_STATE_CALIBRATING] =
         "Kalibracja w toku: pompa czeka na wynik",
-    [SC_I18N_VP37_CAL_STATE_READY] = "Skalibrowana: pompa pracuje",
+    [SC_I18N_VP37_CAL_STATE_READY] =
+        "Kalibracja zakończona. Napęd nastawnika jest gotowy",
     [SC_I18N_VP37_CAL_STATE_STOPPED] =
-        "Bez kalibracji: napęd nastawnika jest wyłączony",
+        "Pompa zatrzymana. Napęd nastawnika jest wyłączony",
     [SC_I18N_VP37_CAL_NO_ATTEMPT] = "Ostatnia próba: jeszcze żadnej",
     [SC_I18N_VP37_CAL_RESULT_FMT] = "Ostatnia próba: %s (próba %u)",
     [SC_I18N_VP37_CAL_RESULT_OK] = "udana",
@@ -669,18 +677,20 @@ static const char *const k_strings_pl[SC_I18N_KEY_COUNT] = {
     [SC_I18N_VP37_CAL_RESULT_PID] = "regulator położenia nie wystartował",
     [SC_I18N_VP37_CAL_RESULT_FAILED] = "przejazdy nie dały zgodnego skoku",
     [SC_I18N_VP37_CAL_RESULT_INTERRUPTED] =
-        "przerwana przez silnik, napęd albo błędny odczyt",
+        "przerwana przez obroty na końcu wymuszonej próby, kontrolę "
+        "zaworu stop, napęd albo błędny odczyt",
     [SC_I18N_VP37_CAL_RESULT_OUTPUT] = "brak wyjść nastawnika",
     [SC_I18N_VP37_CAL_SOURCE_FMT] = "Skok w użyciu: %s",
     [SC_I18N_VP37_CAL_SOURCE_NONE] = "brak",
     [SC_I18N_VP37_CAL_SOURCE_MEASURED] =
         "zmierzony przy tym starcie, bez zapisu",
-    [SC_I18N_VP37_CAL_SOURCE_LEARNED] = "zmierzony przy tym starcie i zapisany",
+    [SC_I18N_VP37_CAL_SOURCE_LEARNED] = "zmierzony w zgodnych przejazdach",
     [SC_I18N_VP37_CAL_SOURCE_REUSED] = "wzięty z zapisanej referencji",
     [SC_I18N_VP37_CAL_AXIS_FMT] = "MIN %d Hz    MID %d Hz    MAX %d Hz",
-    [SC_I18N_VP37_CAL_STORED_YES] = "Zapisana na następny start: tak",
+    [SC_I18N_VP37_CAL_STORED_YES] =
+        "Flash zawiera referencję na następny start",
     [SC_I18N_VP37_CAL_STORED_NO] =
-        "Zapisana na następny start: nie, następny start zmierzy skok od nowa",
+        "Brak referencji we flashu. Następny start zmierzy skok od nowa",
     [SC_I18N_VP37_CAL_REFERENCE_FMT] =
         "Referencja tego skoku: spoczynek %d Hz, góra %d Hz, paliwo %.1f °C",
     [SC_I18N_VP37_CAL_HZ_NOTE] =
@@ -694,8 +704,10 @@ static const char *const k_strings_pl[SC_I18N_KEY_COUNT] = {
         "Usunąć zapisaną referencję? Pompa zachowa skok do następnego startu, "
         "który zmierzy nowy.",
     [SC_I18N_VP37_CAL_CONFIRM_RUN] =
-        "Kalibrować teraz? Pompa stanie na czas przejazdów, a ECU przez kilka "
-        "sekund nie odpowiada.",
+        "Wymusić kalibrację? Przed pierwszym przejazdem ECU zamknie zawór "
+        "stop, żeby zgasić pracujący silnik. Jeśli po pomiarze wał nadal "
+        "się obraca, zawór pozostanie zamknięty do zatrzymania wału i "
+        "udanej kolejnej próby.",
     [SC_I18N_VP37_CAL_CLEARED] = "Zapisana referencja usunięta.",
     [SC_I18N_VP37_CAL_RUN_STARTED] = "Kalibracja rozpoczęta, czekam na ECU...",
     [SC_I18N_VP37_CAL_WAITING] = "ECU kalibruje i jeszcze nie odpowiada...",
@@ -705,14 +717,16 @@ static const char *const k_strings_pl[SC_I18N_KEY_COUNT] = {
     [SC_I18N_VP37_CAL_TIMEOUT] =
         "ECU nie zgłosiło końca kalibracji w oczekiwanym czasie.",
     [SC_I18N_VP37_CAL_BUSY] = "trwa kalibracja albo test",
+    [SC_I18N_VP37_CAL_CLEAR_BUSY] =
+        "wał się obraca, napęd nastawnika jest aktywny albo trwa kalibracja "
+        "lub test",
     [SC_I18N_VP37_CAL_STORAGE_FAILED] = "zapis flash się nie udał",
     [SC_I18N_VP37_CAL_NOTE] =
-        "Obie akcje wymagają zatrzymanego silnika. Kasowanie usuwa tylko "
-        "zapisane wartości: pompa dalej pracuje ze swoim skokiem, a następny "
-        "start zmierzy nowy. Wymuszona kalibracja mierzy skok od razu i "
-        "zapisuje go, gdy dwa przejazdy się zgadzają; jeśli się podda, napęd "
-        "nastawnika pozostaje wyłączony do następnej wymuszonej kalibracji "
-        "albo startu.",
+        "Przed skasowaniem referencji zgaś silnik i zwolnij pedał. Następny "
+        "start zmierzy nowy skok. Wymuszona kalibracja odcina paliwo na czas "
+        "przejazdów. Jeśli wał wciąż się obraca, ECU czeka na 500 ms bez "
+        "zbocza z czujnika Halla przed powtórzeniem pomiaru. Po wyczerpaniu "
+        "prób napęd pozostaje wyłączony.",
 };
 
 static const char *const *const k_locale_tables[SC_LOCALE_COUNT] = {

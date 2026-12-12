@@ -61,8 +61,11 @@
 #define R_TEMP_A 1506 // sensor
 #define R_TEMP_B 1500
 
-#define R_TEMP_AIR_A 5050 // sensor
-#define R_TEMP_AIR_B 4800
+// Intake air sensor at 21 C [Ohm]. Bench 2026-12-07 (PCB3, ADC_VREF on the
+// pull-up rail): 5050 read 16 C beside the coolant, oil and fuel sensors at
+// 19.5 C; 5740 puts it there, so the sensor should measure about 6.1 kOhm.
+#define R_TEMP_AIR_A 5740
+#define R_TEMP_AIR_B 4700
 
 // dividers - analog reads
 #define DIVIDER_PRESSURE_BAR 955

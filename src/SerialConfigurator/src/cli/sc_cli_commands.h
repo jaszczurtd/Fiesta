@@ -89,9 +89,10 @@ int sc_cli_command_test_skip(int argc, char *argv[]);
 
 /*
  * VP37 start-up calibration of the ECU (SC_VP37_CAL_* commands).
- * vp37-cal-status only reads. vp37-cal-clear deletes the saved reference;
- * vp37-cal-run calibrates again now and waits until the ECU reports how it
- * ended. Both authenticate first and need the engine at rest.
+ * vp37-cal-status only reads. Both actions authenticate first.
+ * vp37-cal-clear deletes the saved reference with the shaft and drive at rest.
+ * vp37-cal-run closes the stop valve to stop a running engine, then waits for
+ * the ECU to finish the calibration.
  * Exit codes:
  *   5 - status read failed or the firmware has no such commands,
  *   6 - the ECU refused the request, the forced run gave up, or it did not

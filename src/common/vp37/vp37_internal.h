@@ -5,10 +5,6 @@
 #include "vp37.h"
 #include "vp37_tuning.h"
 
-/* Shared calibration bounds for the supply scale and current reference. */
-#define VP37_LOCAL_VOLTAGE_SCALE_MIN 0.8f
-#define VP37_LOCAL_VOLTAGE_SCALE_MAX 1.2f
-
 /* Shared between the translation units of the VP37 module and nothing else.
  * They all act on one VP37Pump: the control path runs on the control core and
  * owns the pump, the telemetry path on another core reads only the published
@@ -32,7 +28,7 @@ extern "C" {
 #endif
 
 typedef enum {
-  VP37_DIAG_ENABLED,
+  VP37_DIAG_STOP_VALVE,
   VP37_DIAG_COMM_TIMEOUT,
   VP37_DIAG_INVALID_FEEDBACK,
   VP37_DIAG_DRIVE_FORBIDDEN,
@@ -88,7 +84,7 @@ void VP37_resetUpperHolding(VP37Pump *self);
  * @param self Pump owned by the control core.
  * @param settled The target and its demand ramp have both stopped.
  * @param dt Current step duration [s].
- * @param deadband Normal integration band [Hz].
+ * @param deadband Normal integration band [stroke units].
  * @return Effective band; stationary upper targets may narrow it. Moving
  * targets, lower positions, invalid feedback and research profiles retain the
  * input. */
@@ -96,8 +92,9 @@ float VP37_prepareUpperHolding(VP37Pump *self, bool settled, float dt,
                                float deadband);
 
 // ── vp37_feedback.c ─────────────────────────────────────────────────────────
-/** @brief Position a reading measures: the baseline minus the filtered
- * frequency [Hz], signed, without the Adjustometer's magnitude and zero hold.
+/** @brief Position a reading measures on the sensor scale: the baseline minus
+ * the filtered value, signed, without the Adjustometer's magnitude and zero
+ * hold.
  * @param reading Non-NULL reading from the fast frame. */
 static inline int32_t
 VP37_readingPosition(const adjustometer_reading_t *reading) {
@@ -121,15 +118,23 @@ struct VP37CalibrationReference {
 uint16_t VP37_normalizePosition(int32_t position, int32_t min, int32_t max);
 bool VP37_startupCalibration(VP37Pump *self,
                              const VP37CalibrationStorage *storage);
-/** @brief Advance the fuel-temperature filter by this step's period and move
- * the limits in effect one step toward the correction it asks for.
- * @param self Control-core pump; feedback and pidDtUs of this step already
- * set.
- * @return True when adjustMin or adjustMax changed in this step.
- * @note Holds the filter and the correction while the fuel sensor is broken,
- * never moves without a calibration whose reference temperature is valid,
- * and does nothing with VP37_LIMIT_FT_CORRECTION_ENABLED at 0. */
-bool VP37_followFuelTemperature(VP37Pump *self);
+/** @brief Bottom of the stroke in effect on the sensor scale. */
+static inline int32_t VP37_sensorMin(const VP37Feedback *feedback) {
+  return feedback->calibratedMin;
+}
+
+/** @brief Top of the stroke in effect on the sensor scale. */
+static inline int32_t VP37_sensorMax(const VP37Feedback *feedback) {
+  return feedback->calibratedMax;
+}
+
+/**
+ * @brief Convert a reading on the sensor scale into stroke units.
+ * @param feedback Feedback with the ends in effect on both scales.
+ * @param sensor Reading [sensor units].
+ * @return The position [stroke units], rounded; adjustMin without a stroke.
+ */
+int32_t VP37_strokePosition(const VP37Feedback *feedback, int32_t sensor);
 #if VP37_TELEMETRY_ENABLED
 /** @brief Measure the upper endpoint without committing a new calibration.
  * @param self Calibrated control-core pump, released at zero demand and I=0.
@@ -138,7 +143,8 @@ bool VP37_followFuelTemperature(VP37Pump *self);
  * or HAL_ETIMEOUT when valid settling is not obtained within one second.
  * @note Drives the calibration PWM for 200..1000 ms, logs each feedback frame,
  * then writes zero on every started-probe exit. PID/calibration are retained;
- * control clocks restart after the intentional pause. Bench diagnostics only.
+ * control clocks restart after the intentional pause. Bench diagnostics only;
+ * it neither reads nor switches the stop valve.
  */
 hal_status_t VP37_probeCalibrationMaximum(VP37Pump *self, int32_t *maximum);
 #endif
@@ -154,6 +160,9 @@ bool VP37_waitForAdjustometerBaseline(VP37Pump *self);
  * @return Scan poll status; updates acquisition counters without reduction. */
 hal_status_t VP37_acquireCurrentScan(VP37Pump *self);
 void VP37_updateVoltageCorrection(VP37Pump *self, float dt);
+/** @brief The ECU supply from its own divider [V], 0 when the conversion
+ * fails. Reads the divider once; any core that owns the pump may call it. */
+float VP37_readLocalSupplyVolts(void);
 /** @brief Whether a valid fuel reading may affect the existing control model.
  * Zero and negative Celsius remain outside its admitted range, independently
  * of sensor validity. This does not qualify cold actuator operation. */
@@ -223,6 +232,41 @@ float VP37_integralDeadband(const VP37Pump *self);
 void VP37_updateDerivativeGain(VP37Pump *self, bool targetSettled);
 void VP37_updateIntegralHold(VP37Pump *self, bool targetSettled);
 void VP37_transferIntegralToMapTrim(VP37Pump *self);
+/**
+ * @brief Record the correction of a settled hold for the next release.
+ * @param self VP37 controller instance to update.
+ * @param targetStanding The target stands: a lone rising step, or one that
+ * has not changed for VP37_TARGET_STABLE_MS.
+ * @param targetSettled The target stands and the slewed demand has reached it.
+ * @param dt Control period [s].
+ * @note Runs after the command is composed. Only a hold settled for
+ * VP37_RELEASE_TRIM_SETTLE_S with a free command counts. The first such hold
+ * since rest, or an earlier target that does not stand, ends the approach from
+ * rest: it asks the next correction step to move the trim into the integral,
+ * keeping the drive, so later moves carry the correction the way the integral
+ * does. From then on the drive does not read the knots, so the end of each
+ * recorded hold moves the knots around it part of the way towards it.
+ */
+void VP37_noteReleaseTrimHold(VP37Pump *self, bool targetStanding,
+                              bool targetSettled, float dt);
+/**
+ * @brief Let the release trim follow the position again.
+ * @param self VP37 controller instance to update.
+ * @note For the release at rest and for a reset of the correction, which
+ * drops whatever trim the integral had taken over.
+ */
+void VP37_restoreReleaseTrim(VP37Pump *self);
+/**
+ * @brief Release at rest: let the trim follow the position again and learn a
+ * hold that is still recorded.
+ * @param self VP37 controller instance to update.
+ * @note Runs with the drive off and the integral cleared, so the next approach
+ * starts with part of each hold's correction in its feedforward and the
+ * command never jumps while driving. A hold is still recorded here only when
+ * its trim never moved into the integral, such as one whose correction stayed
+ * saturated.
+ */
+void VP37_commitReleaseTrim(VP37Pump *self);
 
 // ── vp37_snapshot.c ─────────────────────────────────────────────────────────
 /** @brief Publish the pump; control core only, at the end of a step. */
@@ -259,7 +303,8 @@ void VP37_calibrationTraceEnd(const VP37Pump *self, bool restSettled,
  * @param self Non-NULL pump whose calibration remains unchanged.
  * @param pwm Applied probe command.
  * @param settled Whether the probe qualified a stable endpoint.
- * @param maximum Measured endpoint [Hz], meaningful only when settled. */
+ * @param maximum Measured endpoint [sensor units], meaningful only when
+ * settled. */
 void VP37_calibrationProbeEnd(const VP37Pump *self, uint16_t pwm, bool settled,
                               int32_t maximum);
 #endif

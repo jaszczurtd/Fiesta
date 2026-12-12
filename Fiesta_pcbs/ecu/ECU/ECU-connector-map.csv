@@ -77,7 +77,7 @@ Ford pin,Previous schematic references,Net,PCB status
 76,J48,GND,connected
 77,J49,GND,connected
 78,,unconnected-(J50-Pad78),NC
-79,,unconnected-(J50-Pad79),NC
+79,,/EECV_79,connected
 80,J6,/EECV_80,connected
 81,J16,/EECV_81,connected
 82,J15,/EECV_82,connected

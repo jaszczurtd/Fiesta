@@ -1,9 +1,14 @@
 #include "dtcManager.h"
 
 #include "../common/fiesta_unit_testing.h"
+#include "config.h"
 #include "ecuPersistence.h"
 #include "hardwareConfig.h"
 #include "rtcTime.h"
+#ifdef VP37
+#include "rpm.h"
+#include "vp37_adapter.h"
+#endif
 #include <utils/tools_common_defs.h>
 
 #include <hal/system/hal_system.h>
@@ -50,9 +55,11 @@ typedef struct {
   uint8_t detail;           // ISO 14229-1 failure type byte, 0 = none
 } dtc_entry_t;
 
+#define DTC_KV_ENTRY_CAPACITY 14u
+
 typedef struct {
-  dtc_entry_t dtcs[13];
-  bool persistPending[13];
+  dtc_entry_t dtcs[DTC_KV_ENTRY_CAPACITY];
+  bool persistPending[DTC_KV_ENTRY_CAPACITY];
   bool clearPending;
   bool storageReady;
   bool schemaPending;
@@ -62,6 +69,10 @@ typedef struct {
   uint32_t lastRetryMs;
   bool initialized;
 } dtc_manager_state_t;
+
+/* Only the core-0 poll uses a parked window. A refused request can retry;
+ * once a window ran, wait for the next drive before cycling the relay again. */
+static bool s_usedParkedWindow;
 
 static dtc_manager_state_t s_dtcState = {
     .dtcs = {{DTC_OBD_CAN_INIT_FAIL, false, false, false, 0, 0u},
@@ -77,7 +88,8 @@ static dtc_manager_state_t s_dtcState = {
              {DTC_CAN_BUS_FAULT, false, false, false, 0, 0u},
              /* New entries go last: the KV keys follow the index. */
              {DTC_SYSTEM_VOLTAGE_MALFUNCTION, false, false, false, 0, 0u},
-             {DTC_SYSTEM_VOLTAGE_HIGH, false, false, false, 0, 0u}},
+             {DTC_SYSTEM_VOLTAGE_HIGH, false, false, false, 0, 0u},
+             {DTC_ENGINE_OVERSPEED, false, false, false, 0, 0u}},
     .persistPending = {false},
     .clearPending = false,
     .storageReady = false,
@@ -97,7 +109,6 @@ m_mutex_def(dtcManagerMutex);
  * and the bench KV test counter take three more. The store indexes
  * HAL_KV_MAX_KEYS distinct keys (32 in HAL builds without the define).
  * Growing the registry past the index fails every persist. */
-#define DTC_KV_ENTRY_CAPACITY 13u
 #define DTC_KV_OTHER_KEYS 3u
 #ifdef HAL_KV_MAX_KEYS
 #define DTC_KV_INDEX_CAPACITY HAL_KV_MAX_KEYS
@@ -108,8 +119,6 @@ m_mutex_def(dtcManagerMutex);
     DTC_KV_INDEX_CAPACITY
 #error "DTC key-value records exceed the store's key index"
 #endif
-_Static_assert(COUNTOF(s_dtcState.dtcs) == DTC_KV_ENTRY_CAPACITY,
-               "DTC_KV_ENTRY_CAPACITY must follow the registry size");
 
 /**
  * @brief Initialise dtcManagerMutex once, lazily.
@@ -315,12 +324,11 @@ static hal_status_t saveAllToKv(void) {
   return ecuPersistenceExecute(saveAllToKvOperation, &context);
 }
 
-static bool saveSchemaSnapshotToKv(void) {
+static hal_status_t saveSchemaSnapshotToKv(void) {
   dtc_full_snapshot_context_t context = {
       .includeSchema = true,
   };
-  return hal_status_to_bool(
-      ecuPersistenceExecute(saveAllToKvOperation, &context));
+  return ecuPersistenceExecute(saveAllToKvOperation, &context);
 }
 
 /**
@@ -626,8 +634,14 @@ static hal_status_t clearDtcKeysOperation(const void *user) {
   return completeKvBatch(status);
 }
 
-static bool clearDtcKeys(void) {
-  return hal_status_to_bool(ecuPersistenceExecute(clearDtcKeysOperation, NULL));
+static hal_status_t clearDtcKeys(void) {
+  return ecuPersistenceExecute(clearDtcKeysOperation, NULL);
+}
+
+static void reportPersistenceFailure(const char *what, hal_status_t status) {
+  if (status != HAL_EBUSY) {
+    derr("DTC: %s: %s", what, hal_status_to_string(status));
+  }
 }
 
 void dtcManagerLogStorageStats(void) {
@@ -685,10 +699,12 @@ void dtcManagerInit(void) {
   uint16_t kvSpan = 0u;
   const hal_status_t initStatus = initializeKvStorage(&kvSpan);
   if (initStatus != HAL_OK) {
-    derr("DTC: storage initialization failed: %s (base=%u requested=%u "
-         "effective=%u)",
-         hal_status_to_string(initStatus), (unsigned)ECU_KV_BASE,
-         (unsigned)ECU_KV_SIZE, (unsigned)kvSpan);
+    if (initStatus != HAL_EBUSY) {
+      derr("DTC: storage initialization failed: %s (base=%u requested=%u "
+           "effective=%u)",
+           hal_status_to_string(initStatus), (unsigned)ECU_KV_BASE,
+           (unsigned)ECU_KV_SIZE, (unsigned)kvSpan);
+    }
     resetAllState();
     s_dtcState.storageReady = false;
     s_dtcState.schemaPending = true;
@@ -706,13 +722,14 @@ void dtcManagerInit(void) {
     s_dtcState.lastRetryMs = hal_millis();
     derr("DTC: storage load failed: %s", hal_status_to_string(loadStatus));
   } else if (s_dtcState.schemaPending) {
-    if (saveSchemaSnapshotToKv()) {
+    const hal_status_t saved = saveSchemaSnapshotToKv();
+    if (saved == HAL_OK) {
       s_dtcState.schemaPending = false;
       s_dtcState.clearPending = false;
       clearPendingSnapshots();
     } else {
       s_dtcState.lastRetryMs = hal_millis();
-      derr("DTC: schema snapshot persistence failed; retry queued");
+      reportPersistenceFailure("schema snapshot persistence failed", saved);
     }
   }
   s_dtcState.initialized = true;
@@ -790,15 +807,17 @@ static void setActiveImpl(uint16_t code, bool active, bool updateDetail,
   /* A queued clear must delete stale keys first. The poll path then writes the
    * current snapshot, including this transition, in one batch. */
   if (changed && s_dtcState.storageReady && !s_dtcState.schemaPending &&
-      !s_dtcState.clearPending) {
+      !s_dtcState.clearPending && ecuPersistenceWritesAllowed()) {
     const hal_status_t saved =
         saveDtcSnapshotToKv(savedIdx, savedFlags, savedDetail, savedTs);
     if (saved == HAL_OK) {
       s_dtcState.persistPending[savedIdx] = false;
     } else {
       s_dtcState.lastRetryMs = hal_millis();
-      derr("DTC: failed to persist key=%u: %s", (unsigned)dtcKvKey(savedIdx),
-           hal_status_to_string(saved));
+      if (saved != HAL_EBUSY) {
+        derr("DTC: failed to persist key=%u: %s", (unsigned)dtcKvKey(savedIdx),
+             hal_status_to_string(saved));
+      }
     }
   }
   m_mutex_exit(dtcManagerMutex);
@@ -823,47 +842,32 @@ uint8_t dtcManagerGetDetail(uint16_t code) {
   return detail;
 }
 
-void dtcManagerPoll(void) {
-  ensureInitialized();
-  m_mutex_enter_blocking(dtcManagerMutex);
-  const uint32_t now = hal_millis();
-  if ((uint32_t)(now - s_dtcState.lastRetryMs) < DTC_PERSIST_RETRY_MS) {
-    m_mutex_exit(dtcManagerMutex);
-    return;
-  }
-  if (s_dtcState.storageReady && !s_dtcState.schemaPending &&
-      !s_dtcState.clearPending && !hasPendingSnapshots()) {
-    m_mutex_exit(dtcManagerMutex);
-    return;
-  }
-  s_dtcState.lastRetryMs = now;
-
+/** @brief Retry pending storage while holding dtcManagerMutex. */
+static hal_status_t retryPendingStorage(void) {
   if (!s_dtcState.storageReady) {
     uint16_t kvSpan = 0u;
     const bool preserveRuntime =
         s_dtcState.clearPending || hasPendingSnapshots();
     const hal_status_t initStatus = initializeKvStorage(&kvSpan);
     if (initStatus != HAL_OK) {
-      m_mutex_exit(dtcManagerMutex);
-      derr("DTC: storage initialization retry failed: %s",
-           hal_status_to_string(initStatus));
-      return;
+      reportPersistenceFailure("storage initialization retry failed",
+                               initStatus);
+      return initStatus;
     }
     s_dtcState.storageReady = true;
     const hal_status_t loadStatus = loadOrPrepareSchema(preserveRuntime);
     if (loadStatus != HAL_OK) {
       s_dtcState.storageReady = false;
-      m_mutex_exit(dtcManagerMutex);
-      derr("DTC: storage reload failed: %s", hal_status_to_string(loadStatus));
-      return;
+      reportPersistenceFailure("storage reload failed", loadStatus);
+      return loadStatus;
     }
   }
 
   if (s_dtcState.schemaPending) {
-    if (!saveSchemaSnapshotToKv()) {
-      m_mutex_exit(dtcManagerMutex);
-      derr("DTC: schema snapshot retry failed");
-      return;
+    const hal_status_t saved = saveSchemaSnapshotToKv();
+    if (saved != HAL_OK) {
+      reportPersistenceFailure("schema snapshot retry failed", saved);
+      return saved;
     }
     s_dtcState.schemaPending = false;
     s_dtcState.clearPending = false;
@@ -871,10 +875,10 @@ void dtcManagerPoll(void) {
   }
 
   if (s_dtcState.clearPending) {
-    if (!clearDtcKeys()) {
-      m_mutex_exit(dtcManagerMutex);
-      derr("DTC: persisted clear retry failed");
-      return;
+    const hal_status_t cleared = clearDtcKeys();
+    if (cleared != HAL_OK) {
+      reportPersistenceFailure("persisted clear retry failed", cleared);
+      return cleared;
     }
     s_dtcState.clearPending = false;
   }
@@ -884,12 +888,57 @@ void dtcManagerPoll(void) {
     if (saved == HAL_OK) {
       clearPendingSnapshots();
     } else {
-      m_mutex_exit(dtcManagerMutex);
-      derr("DTC: snapshot retry failed: %s", hal_status_to_string(saved));
-      return;
+      reportPersistenceFailure("snapshot retry failed", saved);
+      return saved;
     }
   }
+  return HAL_OK;
+}
+
+static hal_status_t flushPendingStorage(const void *parkedWindow) {
+  if (parkedWindow != NULL) {
+    s_usedParkedWindow = true;
+  }
+  m_mutex_enter_blocking(dtcManagerMutex);
+  const hal_status_t status = retryPendingStorage();
   m_mutex_exit(dtcManagerMutex);
+  return status;
+}
+
+void dtcManagerPoll(void) {
+#ifdef VP37
+  if (RPM_isEngineTurning()) {
+    s_usedParkedWindow = false;
+    return;
+  }
+#endif
+  const bool needsWindow = ecuPersistenceControlActive();
+  if (needsWindow && s_usedParkedWindow) {
+    return;
+  }
+  ensureInitialized();
+  m_mutex_enter_blocking(dtcManagerMutex);
+  const uint32_t now = hal_millis();
+  const bool due =
+      (uint32_t)(now - s_dtcState.lastRetryMs) >= DTC_PERSIST_RETRY_MS;
+  const bool pending = !s_dtcState.storageReady || s_dtcState.schemaPending ||
+                       s_dtcState.clearPending || hasPendingSnapshots();
+  if (due && pending) {
+    s_dtcState.lastRetryMs = now;
+  }
+  m_mutex_exit(dtcManagerMutex);
+  if (!due || !pending) {
+    return;
+  }
+#ifdef VP37
+  if (needsWindow) {
+    /* Closing and reading P7 can itself report a DTC. Enter with neither
+     * the DTC mutex nor the persistence mutex held. */
+    (void)vp37AdapterWhileParked(flushPendingStorage, &needsWindow);
+    return;
+  }
+#endif
+  (void)flushPendingStorage(NULL);
 }
 
 bool dtcManagerClearAll(void) {
@@ -897,8 +946,9 @@ bool dtcManagerClearAll(void) {
 
   m_mutex_enter_blocking(dtcManagerMutex);
   resetAllState();
-  s_dtcState.clearPending =
-      !s_dtcState.storageReady || s_dtcState.schemaPending || !clearDtcKeys();
+  s_dtcState.clearPending = !s_dtcState.storageReady ||
+                            s_dtcState.schemaPending ||
+                            clearDtcKeys() != HAL_OK;
   const bool clearPending = s_dtcState.clearPending;
   if (clearPending) {
     s_dtcState.lastRetryMs = hal_millis();
@@ -929,6 +979,7 @@ TESTABLE_STATIC void dtcManagerResetRuntimeStateForTest(void) {
     s_dtcState.legacyFlags[i] = 0u;
   }
   s_dtcState.lastRetryMs = 0u;
+  s_usedParkedWindow = false;
   s_dtcState.initialized = false;
   m_mutex_exit(dtcManagerMutex);
 }

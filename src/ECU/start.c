@@ -41,7 +41,7 @@ typedef struct {
   int *wValuesPtr;
   int wSizeVal;
   bool alertBlinkState;
-  volatile hal_status_t core1InitStatus;
+  hal_status_t core1InitStatus;
   bool core1InitErrorReported;
   bool resetReasonReported;
   uint32_t rebootUtcVal; // trusted UTC before a watchdog reboot, 0 = unknown
@@ -119,7 +119,8 @@ static void start_initContextMutexes(void) {
  *       flash while reporting its startup failure.
  */
 static void start_reportCore1InitError(void) {
-  const hal_status_t status = s_startRuntimeState.core1InitStatus;
+  const hal_status_t status =
+      HAL_ATOMIC_LOAD(&s_startRuntimeState.core1InitStatus, HAL_ATOMIC_ACQUIRE);
   if (!hal_status_is_error(status) ||
       s_startRuntimeState.core1InitErrorReported) {
     return;
@@ -343,9 +344,8 @@ static void initializeCore0(void) {
   dtcManagerInit();
   ecuParamsInit();
 
-  // Core 1 does not run the pump yet, so the erase pause harms nothing here.
-  // Key-value writes never erase; this also spares the erase to the
-  // compaction a full log needs later.
+  // Prepare the spare before pump control starts. A later compaction can
+  // need another erase and must run with the pump parked.
   const hal_status_t prepareStatus = ecuPersistencePrepareStorage();
   if (prepareStatus != HAL_OK) {
     derr("KV spare bank erase failed: %s", hal_status_to_string(prepareStatus));
@@ -672,8 +672,9 @@ static void runCore0(void) {
 static void initializeCore1(void) {
   start_initContextMutexes();
   const hal_status_t rpmStatus = RPM_create();
-  s_startRuntimeState.core1InitStatus = rpmStatus;
   if (rpmStatus != HAL_OK) {
+    HAL_ATOMIC_STORE(&s_startRuntimeState.core1InitStatus, rpmStatus,
+                     HAL_ATOMIC_RELEASE);
     return;
   }
   createEngineOperation();
@@ -695,6 +696,8 @@ static void initializeCore1(void) {
 #endif
 
   setStartedCore1();
+  HAL_ATOMIC_STORE(&s_startRuntimeState.core1InitStatus, HAL_OK,
+                   HAL_ATOMIC_RELEASE);
 
   deb("Second core initialized");
 }
@@ -738,7 +741,8 @@ static void HAL_RAM_FUNC(start_retainVP37BetweenTasks)(VP37Pump *pump) {
 static void runCore1(void) {
 
   s_startPersistentState.statusVariable1Val = 0;
-  if (hal_status_is_error(s_startRuntimeState.core1InitStatus)) {
+  if (HAL_ATOMIC_LOAD(&s_startRuntimeState.core1InitStatus,
+                      HAL_ATOMIC_ACQUIRE) != HAL_OK) {
     s_startPersistentState.statusVariable1Val = -2;
     hal_idle();
     hal_delay_ms(CORE_OPERATION_DELAY);
@@ -815,8 +819,13 @@ void app_task0(void) {
 #ifdef VP37
   static bool startupFinished = false;
   if (!startupFinished) {
-    // The HAL starts app_task1() only after app_start() returns. Let core 1
-    // arm the Hall IRQ, but hold normal control until calibration finishes.
+    // The HAL launches app_task1 after app_start returns. Wait for its
+    // initialization result before core 0 can attempt to open the valve.
+    if (HAL_ATOMIC_LOAD(&s_startRuntimeState.core1InitStatus,
+                        HAL_ATOMIC_ACQUIRE) == HAL_NONE) {
+      hal_idle();
+      return;
+    }
     start_initVP37();
     start_finishCore0();
     startupFinished = true;

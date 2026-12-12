@@ -83,53 +83,163 @@ static void startCapture(uint64_t timeUs) {
 }
 
 #ifdef VP37
-void test_calibration_requires_armed_capture_and_half_second_without_edges(
+void test_engine_turning_needs_armed_capture_and_an_edge_within_half_a_second(
     void) {
   hal_mock_gpio_set_current_core(1u);
   TEST_ASSERT_EQUAL_INT(HAL_ESTATE, RPM_create());
   hal_mock_set_micros64(1000000u);
-  TEST_ASSERT_FALSE(RPM_calibrationAllowed());
+  TEST_ASSERT_FALSE(RPM_irqReady());
+  TEST_ASSERT_FALSE(RPM_drivePermitted());
+  TEST_ASSERT_FALSE(RPM_takeOverspeedReport());
+  TEST_ASSERT_FALSE(RPM_isEngineTurning());
 
   hal_mock_gpio_set_current_core(0u);
   const uint64_t armedAt = UINT32_MAX - 100000u;
   startCapture(armedAt);
-  hal_mock_set_micros64(armedAt + 499999u);
-  TEST_ASSERT_FALSE(RPM_calibrationAllowed());
+  TEST_ASSERT_TRUE(RPM_irqReady());
+  TEST_ASSERT_TRUE(RPM_drivePermitted());
+  // No edge yet: a freshly armed input does not count as turning.
+  hal_mock_set_micros64(armedAt + 1u);
+  TEST_ASSERT_FALSE(RPM_isEngineTurning());
   hal_mock_set_micros64(armedAt + 500000u);
-  TEST_ASSERT_TRUE(RPM_calibrationAllowed());
+  TEST_ASSERT_FALSE(RPM_isEngineTurning());
 
   const uint64_t edge = armedAt + 500001u;
   hal_mock_set_micros64(edge);
-  // The interlock uses the interrupt even before RPM_process sees motion.
+  // The query uses the interrupt even before RPM_process sees motion.
   hal_mock_gpio_fire_interrupt(JH_HW_NODE_HALL_PIN_IN);
-  TEST_ASSERT_FALSE(RPM_calibrationAllowed());
+  TEST_ASSERT_TRUE(RPM_isEngineTurning());
   hal_mock_set_micros64(edge + 499999u);
-  TEST_ASSERT_FALSE(RPM_calibrationAllowed());
+  TEST_ASSERT_TRUE(RPM_isEngineTurning());
   hal_mock_set_micros64(edge + 500000u);
-  TEST_ASSERT_TRUE(RPM_calibrationAllowed());
+  TEST_ASSERT_FALSE(RPM_isEngineTurning());
 }
 
-void test_calibration_quiet_outlasts_the_microsecond_wrap(void) {
+static void fireHallAt(uint64_t timeUs) {
+  hal_mock_set_micros64(timeUs);
+  hal_mock_gpio_fire_interrupt(JH_HW_NODE_HALL_PIN_IN);
+}
+
+void test_edge_sequence_retains_all_irqs_after_motion_expires(void) {
+  startCapture(0u);
+  const uint32_t before = RPM_edgeSequence();
+  fireHallAt(1000u);
+  fireHallAt(1020u); // Too short to count as a speed measurement.
+  hal_mock_set_micros64(501020u);
+  hal_mock_gpio_set_current_core(1u);
+  TEST_ASSERT_FALSE(RPM_isEngineTurning());
+  TEST_ASSERT_EQUAL_UINT32(2u, RPM_edgeSequence() - before);
+}
+
+/* Fires the periods that precede the confirming one; the drive stays on. */
+static uint64_t fireUnconfirmedFastPeriods(uint64_t timeUs, uint32_t periodUs) {
+  for (unsigned i = 1u; i < RPM_OVERSPEED_CONFIRM_PERIODS; ++i) {
+    timeUs += periodUs;
+    fireHallAt(timeUs);
+    TEST_ASSERT_TRUE(RPM_drivePermitted());
+    TEST_ASSERT_FALSE(RPM_takeOverspeedReport());
+  }
+  return timeUs + periodUs;
+}
+
+void test_overspeed_uses_accepted_periods_before_the_first_process(void) {
+  const uint64_t edge = UINT32_MAX - 1000u;
+  startCapture(edge);
+  fireHallAt(edge);
+  fireHallAt(edge + 20u); // Glitch above the 20000 rpm capture ceiling.
+  TEST_ASSERT_TRUE(RPM_drivePermitted());
+  TEST_ASSERT_FALSE(RPM_takeOverspeedReport());
+  fireHallAt(edge + 375u); // Exactly 5000 rpm.
+  TEST_ASSERT_TRUE(RPM_drivePermitted());
+  TEST_ASSERT_FALSE(RPM_takeOverspeedReport());
+  // 374 us between accepted edges, across the 32-bit microsecond wrap.
+  const uint64_t confirming = fireUnconfirmedFastPeriods(edge + 375u, 374u);
+  fireHallAt(confirming);
+  hal_mock_gpio_set_current_core(1u); // The other core can check the IRQ.
+  TEST_ASSERT_FALSE(RPM_drivePermitted());
+  TEST_ASSERT_EQUAL_INT32(0, RPM_getCurrentRPM(getRPMInstance()));
+  hal_mock_gpio_set_current_core(0u);
+  fireHallAt(confirming + 375u); // Back at the limit before the DTC task runs.
+  TEST_ASSERT_TRUE(RPM_drivePermitted());
+  TEST_ASSERT_TRUE(RPM_takeOverspeedReport());
+  TEST_ASSERT_FALSE(RPM_takeOverspeedReport());
+}
+
+void test_overspeed_ignores_a_glitch_next_to_a_late_interrupt(void) {
+  // 4496 rpm: 417 us between Hall edges, below the 5000 rpm limit.
+  startCapture(0u);
+  uint64_t time = 10000u;
+  fireHallAt(time);
+  for (unsigned burst = 0u; burst < 2u; ++burst) {
+    // Periods at the measured speed end the run of the previous burst.
+    for (unsigned i = 0u; i < 4u; ++i) {
+      time += 417u;
+      fireHallAt(time);
+    }
+    // A glitch 200 us after an edge, then the next edge served 100 us late.
+    // Three short periods follow: 200, 317 and 317 us.
+    fireHallAt(time + 200u);
+    fireHallAt(time + 417u + 100u);
+    time += 834u;
+    fireHallAt(time);
+    TEST_ASSERT_TRUE(RPM_drivePermitted());
+    TEST_ASSERT_FALSE(RPM_takeOverspeedReport());
+  }
+  time += 417u;
+  fireHallAt(time);
+  TEST_ASSERT_TRUE(RPM_drivePermitted());
+  TEST_ASSERT_FALSE(RPM_takeOverspeedReport());
+}
+
+void test_overspeed_expires_without_a_process_call_and_does_not_reappear(void) {
+  const uint64_t first = UINT32_MAX - 2000u;
+  startCapture(first);
+  fireHallAt(first);
+  const uint64_t fast = fireUnconfirmedFastPeriods(first, 300u);
+  fireHallAt(fast);
+  TEST_ASSERT_TRUE(RPM_takeOverspeedReport());
+  TEST_ASSERT_TRUE(RPM_takeOverspeedReport());
+  fireHallAt(fast + 50u); // Rejected bounce cannot renew the fast period.
+  hal_mock_set_micros64(fast + 19999u);
+  TEST_ASSERT_FALSE(RPM_drivePermitted());
+  hal_mock_set_micros64(fast + 20000u);
+  TEST_ASSERT_TRUE(RPM_drivePermitted());
+  TEST_ASSERT_FALSE(RPM_takeOverspeedReport());
+  const uint64_t next = fast + (UINT64_C(1) << 32) + 100u;
+  fireHallAt(next); // A lone edge after a long stop starts a new capture.
+  TEST_ASSERT_TRUE(RPM_drivePermitted());
+  TEST_ASSERT_FALSE(RPM_takeOverspeedReport());
+  // The new capture needs the whole run again.
+  const uint64_t confirming = fireUnconfirmedFastPeriods(next, 300u);
+  fireHallAt(confirming);
+  TEST_ASSERT_FALSE(RPM_drivePermitted());
+  hal_mock_set_micros64(next + 1000000u);
+  TEST_ASSERT_TRUE(RPM_drivePermitted());
+  TEST_ASSERT_TRUE(RPM_takeOverspeedReport());
+  TEST_ASSERT_FALSE(RPM_takeOverspeedReport());
+}
+
+void test_engine_stillness_outlasts_the_microsecond_wrap(void) {
   startCapture(1000000u);
   const uint64_t edge = 2000000u;
   edgeAt(edge);
-  TEST_ASSERT_FALSE(RPM_calibrationAllowed());
+  TEST_ASSERT_TRUE(RPM_isEngineTurning());
   sampleAt(edge + 600000u);
-  TEST_ASSERT_TRUE(RPM_calibrationAllowed());
+  TEST_ASSERT_FALSE(RPM_isEngineTurning());
 
   // 2^32 us later the 32-bit clock reads 100 ms after the edge again.
   const uint64_t wrapped = edge + (1ull << 32) + 100000u;
   sampleAt(wrapped);
-  TEST_ASSERT_TRUE(RPM_calibrationAllowed());
+  TEST_ASSERT_FALSE(RPM_isEngineTurning());
 
-  // The next edge ends the quiet at once, before RPM_process runs.
+  // The next edge counts at once, before RPM_process runs.
   hal_mock_set_micros64(wrapped + 1000u);
   RPM_interrupt(getRPMInstance());
-  TEST_ASSERT_FALSE(RPM_calibrationAllowed());
+  TEST_ASSERT_TRUE(RPM_isEngineTurning());
   sampleAt(wrapped + 1000u + 499999u);
-  TEST_ASSERT_FALSE(RPM_calibrationAllowed());
+  TEST_ASSERT_TRUE(RPM_isEngineTurning());
   sampleAt(wrapped + 1000u + 500000u);
-  TEST_ASSERT_TRUE(RPM_calibrationAllowed());
+  TEST_ASSERT_FALSE(RPM_isEngineTurning());
 }
 #endif
 
@@ -278,10 +388,18 @@ void test_rpm_measurement_crosses_millisecond_sign_boundary(void) {
 void test_rpm_overspeed_reaches_the_real_adapter_interlock(void) {
   initSensors();
   startCapture(0u);
-  edgeAt(10000u);
-  edgeAt(10300u); // 6250 rpm, above the engine limit but below capture ceiling.
+  uint64_t time = 10000u;
+  edgeAt(time);
+  // 6250 rpm, above the engine limit but below the capture ceiling.
+  for (unsigned i = 1u; i < RPM_OVERSPEED_CONFIRM_PERIODS; ++i) {
+    time += 300u;
+    edgeAt(time);
+    TEST_ASSERT_TRUE(vp37AdapterCallbacks()->driveAllowed());
+  }
+  edgeAt(time + 300u);
   TEST_ASSERT_EQUAL_INT32(6250, RPM_getCurrentRPM(getRPMInstance()));
-  setGlobalValue(F_RPM, (float)RPM_getCurrentRPM(getRPMInstance()));
+  // Core 0 may be busy calibrating and has not published the speed yet.
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, getGlobalValue(F_RPM));
   TEST_ASSERT_FALSE(vp37AdapterCallbacks()->driveAllowed());
 }
 
@@ -292,8 +410,12 @@ int main(void) {
   RUN_TEST(test_rpm_init_rejects_null_instance);
 #ifdef VP37
   RUN_TEST(
-      test_calibration_requires_armed_capture_and_half_second_without_edges);
-  RUN_TEST(test_calibration_quiet_outlasts_the_microsecond_wrap);
+      test_engine_turning_needs_armed_capture_and_an_edge_within_half_a_second);
+  RUN_TEST(test_engine_stillness_outlasts_the_microsecond_wrap);
+  RUN_TEST(test_edge_sequence_retains_all_irqs_after_motion_expires);
+  RUN_TEST(test_overspeed_uses_accepted_periods_before_the_first_process);
+  RUN_TEST(test_overspeed_ignores_a_glitch_next_to_a_late_interrupt);
+  RUN_TEST(test_overspeed_expires_without_a_process_call_and_does_not_reappear);
 #endif
   RUN_TEST(test_rpm_requires_two_edges_and_uses_actual_period);
   RUN_TEST(test_rpm_rising_edges_are_independent_of_duty_cycle);

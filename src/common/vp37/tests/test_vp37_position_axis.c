@@ -1,15 +1,13 @@
 /* The position axis of the VP37 module: the signed position it reads from the
- * Adjustometer, the calibration on that axis, control around limits below
- * zero, and the limits following the fuel temperature. The fake board models
- * the actuator: during calibration the position follows the command, later
- * the test places it. Built twice, with the fuel-temperature correction on
- * and off. */
+ * Adjustometer, the calibration on that axis and its stored reference,
+ * control around limits below zero, and limits that hold as the fuel warms.
+ * The fake board models the actuator: during calibration the position
+ * follows the command, later the test places it. */
 #include "vp37_internal.h"
 #include "vp37_pump_setup.h"
 #include <hal/storage/hal_eeprom.h>
 #include <hal/storage/hal_kv.h>
 #include <hal/usb/hal_usb.h>
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,7 +27,13 @@ static VP37Pump pump;
 
 static struct {
   int32_t lastPwm;
-  bool driveEnabled;
+  bool valveOpen;              /* The stop valve output as it reads back. */
+  bool valveOpenRequested;     /* Last state the module asked the valve for. */
+  bool valveOpenRefused;       /* The valve never opens, as with a dead bus. */
+  uint32_t liftsWithValveOpen; /* Calibration commands above zero, or samples
+                                  under one, while the valve was open. */
+  uint32_t liftedReadsUnpermitted; /* Samples under a calibration command
+                                      above zero after permission ended. */
   bool followCommand; /* Calibration: rest at PWM 0, top otherwise. */
   int32_t rest;       /* Positions the calibration finds [Hz]. */
   int32_t top;
@@ -47,11 +51,19 @@ static struct {
   uint32_t baselineHz;
   uint32_t sweeps;
   uint32_t denyAtSweep;
+  bool denyOneLift;
   int32_t sweepOffset[3];
   uint32_t returnedAtMs;
   int32_t returnOffset;
 } board;
 
+/* The calibration must never lift the actuator while the pump can deliver
+ * fuel. */
+static void noteLiftWithValveOpen(void) {
+  if (board.followCommand && board.valveOpen && (board.lastPwm > 0)) {
+    ++board.liftsWithValveOpen;
+  }
+}
 static void writeQuantity(int32_t value) {
   if ((value > 0) && (board.lastPwm == 0)) {
     ++board.sweeps;
@@ -60,15 +72,25 @@ static void writeQuantity(int32_t value) {
     board.returnedAtMs = hal_millis();
   }
   board.lastPwm = value;
+  noteLiftWithValveOpen();
 }
 static void writeTiming(int32_t value) { (void)value; }
-static void enableDrive(bool enabled) { board.driveEnabled = enabled; }
-static bool driveEnabled(void) { return board.driveEnabled; }
+static void setStopValve(bool open) {
+  board.valveOpenRequested = open;
+  board.valveOpen = open && !board.valveOpenRefused;
+  noteLiftWithValveOpen();
+}
+static bool stopValveOpen(void) { return board.valveOpen; }
 
 /* One fast frame as the Adjustometer publishes it: the filtered frequency
  * falls as the actuator lifts and pulseHz is its zero-held magnitude. */
 static hal_status_t transfer(uint8_t reg, uint8_t *out, size_t length) {
   board.transfers++;
+  noteLiftWithValveOpen();
+  if (board.followCommand && (board.lastPwm > 0) &&
+      (board.sweeps >= board.denyAtSweep)) {
+    ++board.liftedReadsUnpermitted;
+  }
   if (((size_t)reg + length) > ADJUSTOMETER_TOTAL_REG_COUNT) {
     return HAL_EBUS;
   }
@@ -121,8 +143,8 @@ static hal_status_t transfer(uint8_t reg, uint8_t *out, size_t length) {
 static const VP37Callbacks callbacks = {
     .writeQuantityPwm = writeQuantity,
     .writeTimingPwm = writeTiming,
-    .setDriveEnabled = enableDrive,
-    .driveEnabled = driveEnabled,
+    .setStopValveOpen = setStopValve,
+    .stopValveOpen = stopValveOpen,
     .adjustometerTransfer = transfer,
 };
 
@@ -140,21 +162,36 @@ static hal_status_t loadCalibration(VP37CalibrationReference *reference) {
 
 static hal_status_t saveCalibration(const VP37CalibrationReference *reference) {
   TEST_ASSERT_EQUAL_INT(0, board.lastPwm);
-  TEST_ASSERT_FALSE(board.driveEnabled);
+  TEST_ASSERT_FALSE(board.valveOpen);
   calibration.reference = *reference;
   ++calibration.saves;
   return calibration.saveStatus;
 }
 
-static bool calibrationAllowed(void) {
+static bool calibrationPermitted(void) {
+  if (board.denyOneLift && board.lastPwm > 0) {
+    board.denyOneLift = false;
+    return false;
+  }
   return board.sweeps < board.denyAtSweep;
 }
 
+/* The ECU's rule: the start closes the stop valve for the calibration. */
 static const VP37CalibrationStorage calibrationStorage = {
     .load = loadCalibration,
     .save = saveCalibration,
-    .allowed = calibrationAllowed,
+    .calibrationPermitted = calibrationPermitted,
+    .closesStopValve = true,
 };
+
+/* Feed the ECU supply divider @p volts; 0 leaves the reading missing. */
+static void injectEcuSupply(float volts) {
+  const float ratio = ((float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_HIGH_OHMS +
+                       (float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_LOW_OHMS) /
+                      (float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_LOW_OHMS;
+  fiesta_test_adc_inject(JH_HW_NODE_VP37_PIN_SUPPLY_ADC,
+                         (int)(volts / ratio * 4095.0f / 3.3f + 0.5f));
+}
 
 void setUp(void) {
   fiesta_test_set_millis(0U);
@@ -166,11 +203,7 @@ void setUp(void) {
   calibration.loadStatus = HAL_ENOENT;
   calibration.saveStatus = HAL_OK;
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setCallbacks(&pump, &callbacks));
-  const float ratio = ((float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_HIGH_OHMS +
-                       (float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_LOW_OHMS) /
-                      (float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_LOW_OHMS;
-  fiesta_test_adc_inject(JH_HW_NODE_VP37_PIN_SUPPLY_ADC,
-                         (int)(14.0f / ratio * 4095.0f / 3.3f + 0.5f));
+  injectEcuSupply(14.0f);
 }
 
 #if VP37_TELEMETRY_ENABLED
@@ -210,15 +243,25 @@ static VP37CalibrationResult takeCalibrationWindows(uint8_t expected) {
 }
 #endif
 
+/** @brief Free the controller a previous init created and clear the pump. */
+static void releasePump(void) {
+  if (pump.pid.controller != NULL) {
+    hal_pid_controller_destroy(pump.pid.controller);
+  }
+  memset(&pump, 0, sizeof(pump));
+}
+
 void tearDown(void) {
 #if VP37_TELEMETRY_ENABLED
   (void)takeCalibrationTraces();
 #endif
-  if (pump.pid.controller != NULL) {
-    hal_pid_controller_destroy(pump.pid.controller);
-    pump.pid.controller = NULL;
-  }
+  releasePump();
+  TEST_ASSERT_EQUAL_UINT32(0U, board.liftsWithValveOpen);
 }
+
+/* Top of a reused axis one degree above the reference: the stored width of
+ * 8132 holds. */
+#define REUSED_WARMER_MAX 8118
 
 static void configureCalibrationStand(void) {
   board.followCommand = true;
@@ -242,8 +285,8 @@ test_learn_reference_and_reuse_with_new_baseline_and_temperature(void) {
   TEST_ASSERT_EQUAL_INT32((int32_t)AXIS_BASELINE_HZ - 8002,
                           calibration.reference.topHz);
   TEST_ASSERT_EQUAL_INT16(260, calibration.reference.fuelTempDeciC);
-  TEST_ASSERT_EQUAL_INT32(-123, pump.feedback.adjustMin);
-  TEST_ASSERT_EQUAL_INT32(8009, pump.feedback.adjustMax);
+  TEST_ASSERT_EQUAL_INT32(-123, VP37_sensorMin(&pump.feedback));
+  TEST_ASSERT_EQUAL_INT32(8009, VP37_sensorMax(&pump.feedback));
 #if VP37_TELEMETRY_ENABLED
   const uint8_t startupPhase = 1U << VP37_CAL_PHASE_START;
   const uint8_t sweepPhases = (1U << VP37_CAL_PHASE_MIN) |
@@ -275,37 +318,98 @@ test_learn_reference_and_reuse_with_new_baseline_and_temperature(void) {
                         VP37_initWithCalibration(&pump, &calibrationStorage));
   TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
   TEST_ASSERT_EQUAL_UINT32(1U, calibration.saves);
-  TEST_ASSERT_EQUAL_INT32(-14, pump.feedback.adjustMin);
-  TEST_ASSERT_EQUAL_INT32(8111, pump.feedback.adjustMax);
+  TEST_ASSERT_EQUAL_INT32(-14, VP37_sensorMin(&pump.feedback));
+  TEST_ASSERT_EQUAL_INT32(REUSED_WARMER_MAX, VP37_sensorMax(&pump.feedback));
   TEST_ASSERT_EQUAL_INT16(270, pump.feedback.calibrationFtDeciC);
-  TEST_ASSERT_EQUAL_INT16(0, pump.feedback.limitCorrectionMin);
-  TEST_ASSERT_EQUAL_INT16(0, pump.feedback.limitCorrectionMax);
 #if VP37_TELEMETRY_ENABLED
   const VP37CalibrationResult reused = takeCalibrationWindows(startupPhase);
   TEST_ASSERT_EQUAL_INT(VP37_CAL_SOURCE_REUSED, reused.axisSource);
   TEST_ASSERT_EQUAL_INT32(-14, reused.restPosition);
-  TEST_ASSERT_EQUAL_INT32(8111, reused.axisMax);
+  TEST_ASSERT_EQUAL_INT32(REUSED_WARMER_MAX, reused.axisMax);
   TEST_ASSERT_EQUAL_INT32(calibration.reference.restHz, reused.referenceRestHz);
   TEST_ASSERT_EQUAL_INT16(260, reused.referenceFtDeciC);
   TEST_ASSERT_EQUAL_UINT32(0U, takeCalibrationTraces());
 #endif
 }
 
-static void test_mismatched_reference_uses_third_sweep_as_tie_breaker(void) {
+/* A stored reference is replaced only on command. A rest position away from
+ * it is a fault: no sweep, nothing saved, the pump stays stopped. */
+static void test_mismatched_reference_keeps_the_pump_stopped(void) {
   configureCalibrationStand();
   calibration.loadStatus = HAL_OK;
   calibration.reference = (VP37CalibrationReference){
-      .restHz = (int32_t)AXIS_BASELINE_HZ + 350,
+      .restHz = (int32_t)AXIS_BASELINE_HZ + 130 +
+                VP37_REFERENCE_REST_TOLERANCE_HZ + 1,
       .topHz = (int32_t)AXIS_BASELINE_HZ - 7780,
       .fuelTempDeciC = 260,
   };
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_FAILED,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
+  TEST_ASSERT_EQUAL_INT(0, board.lastPwm);
+  TEST_ASSERT_FALSE(VP37_isReady(&pump));
+#if VP37_TELEMETRY_ENABLED
+  (void)takeCalibrationTraces();
+#endif
+
+  /* At the edge of the band the same reference is taken, whatever the fuel
+   * temperature and with the fuel sensor broken. */
+  calibration.reference.restHz -= 1;
+  board.restFuelTempC = 71;
+  board.status = ADJ_STATUS_FUEL_TEMP_BROKEN;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
+  TEST_ASSERT_EQUAL_INT32(-130, VP37_sensorMin(&pump.feedback));
+  TEST_ASSERT_EQUAL_INT32(
+      -130 + (calibration.reference.restHz - calibration.reference.topHz),
+      VP37_sensorMax(&pump.feedback));
+  TEST_ASSERT_FALSE(pump.feedback.calibrationFtValid);
+#if VP37_TELEMETRY_ENABLED
+  (void)takeCalibrationTraces();
+#endif
+}
+
+/* Bench, 2026-12-12: the rest position spanned 0.74 units/C of the fuel
+ * temperature over heating and cooling. A reference stored at the hot end of
+ * the fuel range (120 C) applies at a start at the cold end (-40 C), where the
+ * rest sits 119 units lower, with 28 units of spread at one temperature on
+ * top. */
+static void test_reference_from_the_hot_end_applies_at_a_cold_start(void) {
+  configureCalibrationStand();
+  board.restFuelTempC = -40;
+  board.topFuelTempC = -40;
+  calibration.loadStatus = HAL_OK;
+  calibration.reference = (VP37CalibrationReference){
+      .restHz = (int32_t)AXIS_BASELINE_HZ + 130 - 119 - 28,
+      .topHz = (int32_t)AXIS_BASELINE_HZ - 7780,
+      .fuelTempDeciC = 1200,
+  };
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
+  TEST_ASSERT_EQUAL_INT32(-130, VP37_sensorMin(&pump.feedback));
+  TEST_ASSERT_EQUAL_INT32(
+      -130 + (calibration.reference.restHz - calibration.reference.topHz),
+      VP37_sensorMax(&pump.feedback));
+  TEST_ASSERT_EQUAL_INT16(-400, pump.feedback.calibrationFtDeciC);
+#if VP37_TELEMETRY_ENABLED
+  (void)takeCalibrationTraces();
+#endif
+}
+
+static void test_mismatched_reference_uses_third_sweep_as_tie_breaker(void) {
+  configureCalibrationStand();
   board.sweepOffset[1] = -150;
   board.sweepOffset[2] = 20;
   TEST_ASSERT_EQUAL_INT(VP37_INIT_OK,
                         VP37_initWithCalibration(&pump, &calibrationStorage));
   TEST_ASSERT_EQUAL_UINT32(3U, board.sweeps);
   TEST_ASSERT_EQUAL_UINT32(1U, calibration.saves);
-  TEST_ASSERT_EQUAL_INT32(8010, pump.feedback.adjustMax);
+  TEST_ASSERT_EQUAL_INT32(8010, VP37_sensorMax(&pump.feedback));
 #if VP37_TELEMETRY_ENABLED
   TEST_ASSERT_EQUAL_UINT32(4U, takeCalibrationTraces());
 #endif
@@ -320,7 +424,7 @@ static void test_no_reference_saved_after_inconsistent_sweeps(void) {
   TEST_ASSERT_EQUAL_UINT32(3U, board.sweeps);
   TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
   TEST_ASSERT_EQUAL_INT(0, board.lastPwm);
-  TEST_ASSERT_FALSE(board.driveEnabled);
+  TEST_ASSERT_FALSE(board.valveOpen);
   TEST_ASSERT_FALSE(VP37_isReady(&pump));
 }
 
@@ -330,27 +434,139 @@ static void test_calibration_aborts_when_permission_is_lost(void) {
   TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_INTERRUPTED,
                         VP37_initWithCalibration(&pump, &calibrationStorage));
   TEST_ASSERT_EQUAL_UINT32(1U, board.sweeps);
+  // The lift ends on the first sample after the refusal, not with its window.
+  TEST_ASSERT_EQUAL_UINT32(0U, board.liftedReadsUnpermitted);
   TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
   TEST_ASSERT_EQUAL_INT(0, board.lastPwm);
-  TEST_ASSERT_FALSE(board.driveEnabled);
+  TEST_ASSERT_FALSE(board.valveOpen);
 }
 
+static void test_one_refusal_during_max_ends_this_attempt(void) {
+  configureCalibrationStand();
+  board.denyOneLift = true;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_INTERRUPTED,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_FALSE(board.denyOneLift);
+  TEST_ASSERT_EQUAL_UINT32(1U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
+  TEST_ASSERT_EQUAL_INT(0, board.lastPwm);
+  TEST_ASSERT_FALSE(board.valveOpen);
+}
+
+static void test_calibration_without_permission_does_not_start(void) {
+  // A stored reference is not even checked: reuse and learning alike wait
+  // for the board, which on the ECU means a stop valve read back closed.
+  configureCalibrationStand();
+  calibration.loadStatus = HAL_OK;
+  calibration.reference = (VP37CalibrationReference){
+      .restHz = (int32_t)AXIS_BASELINE_HZ + 130,
+      .topHz = (int32_t)AXIS_BASELINE_HZ - 8000,
+      .fuelTempDeciC = 260,
+  };
+  board.denyAtSweep = 0U;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_INTERRUPTED,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
+  TEST_ASSERT_EQUAL_INT(VP37_CAL_SOURCE_NONE, pump.feedback.calibrationSource);
+  TEST_ASSERT_TRUE(pump.feedback.calibrationInterrupted);
+  TEST_ASSERT_FALSE(VP37_isReady(&pump));
+  TEST_ASSERT_FALSE(board.valveOpen);
+  TEST_ASSERT_EQUAL_INT(0, board.lastPwm);
+}
+
+static void test_calibration_closes_an_open_stop_valve_first(void) {
+  // A valve left open, by a running engine or a retry, closes before the
+  // first window and opens only on the qualified axis.
+  configureCalibrationStand();
+  board.valveOpen = true;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(2U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(0U, board.liftsWithValveOpen);
+  TEST_ASSERT_TRUE(board.valveOpen);
+  TEST_ASSERT_TRUE(VP37_isStopValveOpen(&pump));
+}
+
+/* The bench saves in either valve state; saveCalibration() wants it shut. */
+static hal_status_t
+saveWithAnyValve(const VP37CalibrationReference *reference) {
+  calibration.reference = *reference;
+  ++calibration.saves;
+  return calibration.saveStatus;
+}
+
+/* Sweeps of a start without a usable record: the reference is learned from
+ * two sweeps whatever the fuel sensor does. */
+#define SWEEPS_WITH_BROKEN_FT 2U
+
+static void test_storage_without_the_valve_rule_leaves_the_valve_alone(void) {
+  // The bench's rule: the calibration runs in either valve state and the
+  // start neither switches the valve nor waits for its readback.
+  const VP37CalibrationStorage bench = {
+      .load = loadCalibration,
+      .save = saveWithAnyValve,
+      .calibrationPermitted = calibrationPermitted,
+  };
+  configureCalibrationStand();
+  board.valveOpen = true;
+  board.status = ADJ_STATUS_FUEL_TEMP_BROKEN;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK, VP37_initWithCalibration(&pump, &bench));
+  TEST_ASSERT_EQUAL_UINT32(SWEEPS_WITH_BROKEN_FT, board.sweeps);
+  TEST_ASSERT_TRUE(board.valveOpen);
+  TEST_ASSERT_GREATER_THAN_UINT32(0U, board.liftsWithValveOpen);
+  board.liftsWithValveOpen = 0U; // allowed here, unlike under the ECU rule
+
+  VP37_stop(&pump);
+  releasePump();
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setCallbacks(&pump, &callbacks));
+  board.sweeps = 0U;
+  // A closed valve that nobody opens stops nothing either; no call may
+  // change these two.
+  board.valveOpen = false;
+  board.valveOpenRequested = true;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK, VP37_initWithCalibration(&pump, &bench));
+  TEST_ASSERT_EQUAL_UINT32(SWEEPS_WITH_BROKEN_FT, board.sweeps);
+  TEST_ASSERT_TRUE(board.valveOpenRequested);
+  TEST_ASSERT_FALSE(board.valveOpen);
+  TEST_ASSERT_TRUE(VP37_isReady(&pump));
+}
+
+/* The reference does not depend on the fuel temperature: a broken fuel
+ * sensor neither blocks learning it nor using it at the next start. */
 static void
-test_unreliable_fuel_temperature_uses_measured_axis_without_save(void) {
+test_broken_fuel_sensor_still_learns_and_reuses_the_reference(void) {
   configureCalibrationStand();
   board.status = ADJ_STATUS_FUEL_TEMP_BROKEN;
   TEST_ASSERT_EQUAL_INT(VP37_INIT_OK,
                         VP37_initWithCalibration(&pump, &calibrationStorage));
-  TEST_ASSERT_EQUAL_UINT32(1U, board.sweeps);
-  TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
+  TEST_ASSERT_EQUAL_UINT32(2U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(1U, calibration.saves);
   TEST_ASSERT_FALSE(pump.feedback.calibrationFtValid);
+  const int32_t learnedMax = VP37_sensorMax(&pump.feedback);
+#if VP37_TELEMETRY_ENABLED
+  (void)takeCalibrationTraces();
+#endif
+
+  VP37_stop(&pump);
+  calibration.loadStatus = HAL_OK;
+  board.sweeps = 0U;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(1U, calibration.saves);
+  TEST_ASSERT_EQUAL_INT32(learnedMax, VP37_sensorMax(&pump.feedback));
+#if VP37_TELEMETRY_ENABLED
+  (void)takeCalibrationTraces();
+#endif
 }
 
 static void test_cold_start_learns_and_uses_the_flash_record_passively(void) {
   const VP37CalibrationStorage kv = {
       .load = VP37_loadCalibrationFromKv,
       .save = VP37_saveCalibrationToKv,
-      .allowed = calibrationAllowed,
+      .calibrationPermitted = calibrationPermitted,
+      .closesStopValve = true,
   };
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_eeprom_init(HAL_EEPROM_FLASH, 8192U, 0U));
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_kv_init_ex(0U, 8192U));
@@ -367,36 +583,40 @@ static void test_cold_start_learns_and_uses_the_flash_record_passively(void) {
   TEST_ASSERT_EQUAL_UINT32(3U, takeCalibrationTraces());
 #endif
   // Reload the store and change the Adjustometer boot baseline. A retained
-  // reference only needs a passive MIN, even when a sweep is prohibited.
+  // reference only needs a passive MIN; no sweep runs.
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_kv_init_ex(0U, 8192U));
   board.baselineHz += 100U;
   board.rest += 100;
-  board.denyAtSweep = 0U;
   board.sweeps = 0U;
   TEST_ASSERT_EQUAL_INT(VP37_INIT_OK, VP37_initWithCalibration(&pump, &kv));
   TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
-  TEST_ASSERT_EQUAL_INT32(-30, pump.feedback.adjustMin);
-  TEST_ASSERT_EQUAL_INT32(8100, pump.feedback.adjustMax);
+  TEST_ASSERT_EQUAL_INT32(-30, VP37_sensorMin(&pump.feedback));
+  TEST_ASSERT_EQUAL_INT32(8100, VP37_sensorMax(&pump.feedback));
 
+  // Without permission even the passive check stays off.
   VP37_stop(&pump);
-  board.restFuelTempC = -2;
-  board.rest += 97; // An extrapolated model would accept this MIN.
+  board.denyAtSweep = 0U;
   TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_INTERRUPTED,
                         VP37_initWithCalibration(&pump, &kv));
   TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
-  TEST_ASSERT_FALSE(board.driveEnabled);
+  TEST_ASSERT_FALSE(board.valveOpen);
   TEST_ASSERT_EQUAL_INT(0, board.lastPwm);
-
 #if VP37_TELEMETRY_ENABLED
   (void)takeCalibrationTraces();
 #endif
-  // The same controller can recover at the new temperature when RPM stops.
+
   board.denyAtSweep = UINT32_MAX;
+  board.restFuelTempC = -2;
+  board.rest += 97; // An extrapolated model would accept this MIN.
   board.topFuelTempC = -2;
+  // The record holds at any temperature: a rest inside the plausibility band
+  // takes it without a sweep and leaves it as it was.
   TEST_ASSERT_EQUAL_INT(VP37_INIT_OK, VP37_initWithCalibration(&pump, &kv));
-  TEST_ASSERT_EQUAL_UINT32(2U, board.sweeps);
+  TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
+  TEST_ASSERT_EQUAL_INT32(67, VP37_sensorMin(&pump.feedback));
+  TEST_ASSERT_EQUAL_INT32(8197, VP37_sensorMax(&pump.feedback));
   TEST_ASSERT_EQUAL_INT(HAL_OK, kv.load(&record));
-  TEST_ASSERT_EQUAL_INT16(-20, record.fuelTempDeciC);
+  TEST_ASSERT_EQUAL_INT16(-80, record.fuelTempDeciC);
 
   VP37_stop(&pump);
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_clearCalibrationFromKv());
@@ -416,13 +636,85 @@ static void test_failed_reference_write_keeps_current_calibration(void) {
 }
 
 static void test_bad_supply_keeps_calibration_passive(void) {
+  // The ECU reading decides: below 8 V and from 17 V the calibration does
+  // not start, whatever the Adjustometer reports.
+  static const float rails[] = {7.5f, 17.4f};
+  for (size_t i = 0U; i < COUNTOF(rails); i++) {
+    releasePump();
+    TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setCallbacks(&pump, &callbacks));
+    configureCalibrationStand();
+    injectEcuSupply(rails[i]);
+    TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_INTERRUPTED,
+                          VP37_initWithCalibration(&pump, &calibrationStorage));
+    TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
+    TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
+    TEST_ASSERT_FALSE(board.valveOpen);
+  }
+  // Without an ECU reading the calibration does not start either, with the
+  // Adjustometer's flag set or clear.
+  static const uint8_t flags[] = {ADJ_STATUS_VOLTAGE_BAD, ADJ_STATUS_OK};
+  for (size_t i = 0U; i < COUNTOF(flags); i++) {
+    releasePump();
+    TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setCallbacks(&pump, &callbacks));
+    configureCalibrationStand();
+    injectEcuSupply(0.0f);
+    board.status = flags[i];
+    TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_INTERRUPTED,
+                          VP37_initWithCalibration(&pump, &calibrationStorage));
+    TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
+    TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
+    TEST_ASSERT_FALSE(board.valveOpen);
+  }
+#if VP37_TELEMETRY_ENABLED
+  (void)takeCalibrationTraces();
+#endif
+}
+
+static void test_charging_rail_above_the_adjustometer_range_calibrates(void) {
+  // 15.9 V is a normal charging rail; the Adjustometer flags its 15.6 V
+  // reading against its own 15 V limit, which only reports.
   configureCalibrationStand();
+  injectEcuSupply(15.9f);
   board.status = ADJ_STATUS_VOLTAGE_BAD;
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  TEST_ASSERT_EQUAL_UINT32(2U, board.sweeps);
+  TEST_ASSERT_TRUE(VP37_isReady(&pump));
+  TEST_ASSERT_TRUE(board.valveOpen);
+#if VP37_TELEMETRY_ENABLED
+  (void)takeCalibrationTraces();
+#endif
+}
+
+static void
+test_stop_valve_that_does_not_open_keeps_a_reused_axis_stopped(void) {
+  configureCalibrationStand();
+  TEST_ASSERT_EQUAL_INT(VP37_INIT_OK,
+                        VP37_initWithCalibration(&pump, &calibrationStorage));
+  VP37_stop(&pump);
+  calibration.loadStatus = HAL_OK;
+  board.sweeps = 0U;
+  // The expander bus is dead while the Adjustometer bus is healthy: the
+  // stored axis passes its passive check on good frames, but the stop valve
+  // output never opens.
+  board.valveOpenRefused = true;
   TEST_ASSERT_EQUAL_INT(VP37_INIT_CALIBRATION_INTERRUPTED,
                         VP37_initWithCalibration(&pump, &calibrationStorage));
   TEST_ASSERT_EQUAL_UINT32(0U, board.sweeps);
-  TEST_ASSERT_EQUAL_UINT32(0U, calibration.saves);
-  TEST_ASSERT_FALSE(board.driveEnabled);
+  TEST_ASSERT_FALSE(VP37_isReady(&pump));
+  // The request is withdrawn, so the next expander write cannot open the
+  // valve, and the command stays at zero.
+  TEST_ASSERT_FALSE(board.valveOpenRequested);
+  TEST_ASSERT_EQUAL_INT(0, board.lastPwm);
+  (void)VP37_setPositionDemandPercentage(&pump, 90.0f);
+  for (uint32_t i = 0U; i < 30U; i++) {
+    fiesta_test_set_millis(hal_millis() + 5U);
+    VP37_process(&pump);
+  }
+  TEST_ASSERT_EQUAL_INT(0, board.lastPwm);
+#if VP37_TELEMETRY_ENABLED
+  (void)takeCalibrationTraces();
+#endif
 }
 
 /* Start the pump against an actuator that rests at @p rest and reaches @p top
@@ -451,19 +743,23 @@ test_normalized_scale_spans_the_axis_and_respects_demand_limit(void) {
   VP37_publish(&pump);
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_readPositionNormalized(&pump, &value));
   TEST_ASSERT_EQUAL_UINT16(0U, value);
+  // The middle of the sensor axis -130..8000 is the middle of the stroke.
   board.position = 3935;
   TEST_ASSERT_TRUE(VP37_updateAdjustometerPosition(&pump));
   VP37_publish(&pump);
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_readPositionNormalized(&pump, &value));
-  TEST_ASSERT_EQUAL_UINT16(2048U, value);
+  TEST_ASSERT_EQUAL_UINT16(VP37_POSITION_NORMALIZED_MAX / 2U, value);
+  TEST_ASSERT_EQUAL_INT32(VP37_STROKE_UNITS / 2, pump.feedback.position);
   board.position = 9000;
   TEST_ASSERT_TRUE(VP37_updateAdjustometerPosition(&pump));
   VP37_publish(&pump);
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_readPositionNormalized(&pump, &value));
   TEST_ASSERT_EQUAL_UINT16(VP37_POSITION_NORMALIZED_MAX, value);
-  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandNormalized(&pump, 2048U));
-  TEST_ASSERT_EQUAL_INT32(3935, pump.demand.target);
-  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandNormalized(&pump, 4096U));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandNormalized(
+                                    &pump, VP37_POSITION_NORMALIZED_MAX / 2U));
+  TEST_ASSERT_EQUAL_INT32(VP37_STROKE_UNITS / 2, pump.demand.target);
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandNormalized(
+                                    &pump, VP37_POSITION_NORMALIZED_MAX));
   TEST_ASSERT_EQUAL_INT32(VP37_getPositionDemandMaxValue(&pump),
                           pump.demand.target);
   TEST_ASSERT_EQUAL_INT(
@@ -472,9 +768,10 @@ test_normalized_scale_spans_the_axis_and_respects_demand_limit(void) {
   TEST_ASSERT_EQUAL_INT32(VP37_getPositionDemandMaxValue(&pump),
                           pump.demand.target);
   TEST_ASSERT_EQUAL_INT(HAL_EINVAL,
-                        VP37_setPositionDemandNormalized(&pump, 4097U));
+                        VP37_setPositionDemandNormalized(
+                            &pump, VP37_POSITION_NORMALIZED_MAX + 1U));
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandNormalized(&pump, 0U));
-  TEST_ASSERT_EQUAL_INT32(-130, pump.demand.target);
+  TEST_ASSERT_EQUAL_INT32(0, pump.demand.target);
 }
 
 static void step(void) {
@@ -482,17 +779,32 @@ static void step(void) {
   VP37_process(&pump);
 }
 
+/* The reading the board gives for a position on the stroke: the inverse of
+ * the module's conversion, on the sensor ends in effect. */
+static int32_t sensorOf(int32_t stroke) {
+  const int64_t width = (int64_t)VP37_sensorMax(&pump.feedback) -
+                        (int64_t)VP37_sensorMin(&pump.feedback);
+  const int64_t span =
+      (int64_t)pump.feedback.adjustMax - (int64_t)pump.feedback.adjustMin;
+  TEST_ASSERT_GREATER_THAN_INT64(0, span);
+  const double scaled =
+      (double)((int64_t)stroke - (int64_t)pump.feedback.adjustMin) *
+      (double)width / (double)span;
+  return VP37_sensorMin(&pump.feedback) + (int32_t)llround(scaled);
+}
+
 /* Control steps with the actuator on the ramp, one step behind it. */
 static void track(uint32_t steps) {
   for (uint32_t i = 0U; i < steps; i++) {
-    board.position = pump.demand.desired;
+    board.position = sensorOf(pump.demand.desired);
     step();
   }
 }
 
+/* The newest reading on the sensor scale. */
 static int32_t readPosition(void) {
   TEST_ASSERT_TRUE(VP37_updateAdjustometerPosition(&pump));
-  return pump.feedback.position;
+  return pump.feedback.sensorPosition;
 }
 
 static void
@@ -521,6 +833,30 @@ static int32_t percentTarget(float percent) {
   return (int32_t)hal_math_map_f32(
       percent, 0.0f, 100.0f, (float)VP37_getPositionDemandMinValue(&pump),
       (float)VP37_getPositionDemandMaxValue(&pump));
+}
+
+// ── Stroke units ────────────────────────────────────────────────────────────
+
+/* A reading turns into stroke units on arrival: the calibrated rest is 0, the
+ * calibrated top VP37_STROKE_UNITS, and readings beyond either end keep their
+ * distance in proportion. Without a stroke the position stays 0. */
+static void test_reading_converts_onto_the_stroke(void) {
+  board.position = 1234;
+  TEST_ASSERT_EQUAL_INT32(1234, readPosition());
+  TEST_ASSERT_EQUAL_INT32(0, pump.feedback.position);
+  startPump(-130, 8000, 25, 25, ADJ_STATUS_OK);
+  const struct {
+    int32_t sensor;
+    int32_t stroke;
+  } cases[] = {
+      {-130, 0},  {8000, VP37_STROKE_UNITS},       {3935, 4096},  {-129, 1},
+      {-131, -1}, {8130, VP37_STROKE_UNITS + 131}, {-1000, -877}, {2000, 2146},
+  };
+  for (size_t i = 0U; i < COUNTOF(cases); i++) {
+    board.position = cases[i].sensor;
+    TEST_ASSERT_EQUAL_INT32(cases[i].sensor, readPosition());
+    TEST_ASSERT_EQUAL_INT32(cases[i].stroke, pump.feedback.position);
+  }
 }
 
 // ── Signed position ─────────────────────────────────────────────────────────
@@ -587,14 +923,14 @@ static void test_full_diagnostic_queue_cannot_delay_the_signal_loss_stop(void) {
   TEST_ASSERT_GREATER_THAN_INT32(0, board.lastPwm);
   VP37_printEvents(&pump);
   for (unsigned i = 0U; i < COUNTOF(pump.diagnostics.records); ++i) {
-    VP37_enableVP37(&pump, true);
+    VP37_setStopValveOpen(&pump, true);
   }
   deb("diagnostic-stop sentinel");
   board.signalDropped = true;
   board.status = ADJ_STATUS_SIGNAL_LOST;
   step();
   TEST_ASSERT_FALSE(pump.vp37Initialized);
-  TEST_ASSERT_FALSE(board.driveEnabled);
+  TEST_ASSERT_FALSE(board.valveOpen);
   TEST_ASSERT_EQUAL_INT32(0, board.lastPwm);
   TEST_ASSERT_EQUAL_STRING("diagnostic-stop sentinel",
                            fiesta_test_debug_last_line());
@@ -612,13 +948,16 @@ static void test_calibration_keeps_a_rest_above_the_baseline_below_zero(void) {
   TEST_ASSERT_TRUE(pump.feedback.calibrationDone);
   TEST_ASSERT_EQUAL_INT32(-130, pump.feedback.calibratedMin);
   TEST_ASSERT_EQUAL_INT32(8000, pump.feedback.calibratedMax);
-  TEST_ASSERT_EQUAL_INT32(-130, pump.feedback.adjustMin);
-  TEST_ASSERT_EQUAL_INT32(8000, pump.feedback.adjustMax);
-  TEST_ASSERT_EQUAL_INT32(-130, VP37_getPositionDemandMinValue(&pump));
-  // The axis spans the whole travel, not the travel less twice the rest.
-  TEST_ASSERT_EQUAL_INT32(8130,
-                          pump.feedback.adjustMax - pump.feedback.adjustMin);
-  TEST_ASSERT_EQUAL_INT32(-130, pump.demand.desired);
+  TEST_ASSERT_EQUAL_INT32(-130, VP37_sensorMin(&pump.feedback));
+  TEST_ASSERT_EQUAL_INT32(8000, VP37_sensorMax(&pump.feedback));
+  // The axis spans the whole travel, not the travel less twice the rest, and
+  // control sees it as the stroke from 0.
+  TEST_ASSERT_EQUAL_INT32(8130, VP37_sensorMax(&pump.feedback) -
+                                    VP37_sensorMin(&pump.feedback));
+  TEST_ASSERT_EQUAL_INT32(0, pump.feedback.adjustMin);
+  TEST_ASSERT_EQUAL_INT32(VP37_STROKE_UNITS, pump.feedback.adjustMax);
+  TEST_ASSERT_EQUAL_INT32(0, VP37_getPositionDemandMinValue(&pump));
+  TEST_ASSERT_EQUAL_INT32(0, pump.demand.desired);
   TEST_ASSERT_TRUE(pump.demand.desiredValid);
   TEST_ASSERT_FALSE(pump.demand.targetValid);
 #if VP37_TELEMETRY_ENABLED
@@ -643,8 +982,6 @@ test_calibration_takes_the_mean_fuel_temperature_of_both_ends(void) {
   startPump(100, 8200, 25, 26, ADJ_STATUS_OK);
   TEST_ASSERT_TRUE(pump.feedback.calibrationFtValid);
   TEST_ASSERT_EQUAL_INT16(255, pump.feedback.calibrationFtDeciC);
-  TEST_ASSERT_EQUAL_INT16(0, pump.feedback.limitCorrectionMin);
-  TEST_ASSERT_EQUAL_INT16(0, pump.feedback.limitCorrectionMax);
 }
 
 static void test_calibration_with_a_broken_fuel_sensor_has_no_reference(void) {
@@ -658,42 +995,46 @@ static void test_calibration_with_a_broken_fuel_sensor_has_no_reference(void) {
   for (uint32_t i = 0U; i < 50U; i++) {
     step();
   }
-  TEST_ASSERT_EQUAL_INT32(100, pump.feedback.adjustMin);
-  TEST_ASSERT_EQUAL_INT32(8200, pump.feedback.adjustMax);
+  TEST_ASSERT_EQUAL_INT32(100, VP37_sensorMin(&pump.feedback));
+  TEST_ASSERT_EQUAL_INT32(8200, VP37_sensorMax(&pump.feedback));
 }
 
 static void test_calibration_accepts_a_stroke_centred_below_zero(void) {
   // Only the travel qualifies the range; its middle may lie anywhere.
   startPump(-6000, 1000, 25, 25, ADJ_STATUS_OK);
   TEST_ASSERT_TRUE(pump.feedback.calibrationDone);
-  TEST_ASSERT_EQUAL_INT32(-2500, pump.feedback.adjustMiddle);
+  TEST_ASSERT_EQUAL_INT32(-6000, VP37_sensorMin(&pump.feedback));
+  board.position = -2500;
+  TEST_ASSERT_TRUE(VP37_updateAdjustometerPosition(&pump));
+  TEST_ASSERT_EQUAL_INT32(VP37_STROKE_UNITS / 2, pump.feedback.position);
   TEST_ASSERT_TRUE(VP37_isReady(&pump));
 }
 
-// ── Control around limits below zero ────────────────────────────────────────
+// ── Control on a stroke whose bottom lies below the sensor's zero ───────────
 
 static void test_bottom_below_zero_rests_at_zero_demand(void) {
   startPump(-1500, 7000, 25, 25, ADJ_STATUS_OK);
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandPercentage(&pump, 0.0f));
   TEST_ASSERT_TRUE(pump.demand.targetValid);
-  TEST_ASSERT_EQUAL_INT32(-1500, pump.demand.target);
+  TEST_ASSERT_EQUAL_INT32(0, pump.demand.target);
   track(3U);
   TEST_ASSERT_TRUE(pump.demand.atRest);
   TEST_ASSERT_EQUAL_INT32(0, board.lastPwm);
-  TEST_ASSERT_EQUAL_INT32(-1500, pump.demand.desired);
+  TEST_ASSERT_EQUAL_INT32(0, pump.demand.desired);
+  TEST_ASSERT_EQUAL_INT32(-1500, board.position);
 }
 
 static void test_negative_target_ramps_holds_and_returns_to_rest(void) {
   startPump(-1500, 7000, 25, 25, ADJ_STATUS_OK);
-  // Ten percent of the usable stroke still lies below zero.
+  // Ten percent of the usable stroke still lies below the sensor's zero.
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandPercentage(&pump, 10.0f));
   const int32_t target = pump.demand.target;
   TEST_ASSERT_EQUAL_INT32(percentTarget(10.0f), target);
-  TEST_ASSERT_LESS_THAN_INT32(0, target);
+  TEST_ASSERT_LESS_THAN_INT32(0, sensorOf(target));
   // A standing ramp: the first step moves part of the way from the bottom.
   track(1U);
   TEST_ASSERT_FALSE(pump.demand.atRest);
-  TEST_ASSERT_GREATER_THAN_INT32(-1500, pump.demand.desired);
+  TEST_ASSERT_GREATER_THAN_INT32(0, pump.demand.desired);
   TEST_ASSERT_LESS_THAN_INT32(target, pump.demand.desired);
   TEST_ASSERT_GREATER_THAN_INT32(0, board.lastPwm);
   int32_t previous = pump.demand.desired;
@@ -713,7 +1054,7 @@ static void test_negative_target_ramps_holds_and_returns_to_rest(void) {
   TEST_ASSERT_TRUE(pump.demand.targetMoving);
   track(100U);
   TEST_ASSERT_TRUE(pump.demand.atRest);
-  TEST_ASSERT_EQUAL_INT32(-1500, pump.demand.desired);
+  TEST_ASSERT_EQUAL_INT32(0, pump.demand.desired);
   TEST_ASSERT_EQUAL_INT32(0, board.lastPwm);
 }
 
@@ -726,7 +1067,7 @@ static void test_uncalibrated_pump_has_no_position_limits(void) {
   TEST_ASSERT_FALSE(pump.demand.targetValid);
 }
 
-// ── Limits following the fuel temperature ───────────────────────────────────
+// ── Limits over the fuel temperature ────────────────────────────────────────
 
 /* Calibrated at 25 C with the bottom below zero, resting at zero demand. */
 static void startResting(void) {
@@ -736,269 +1077,40 @@ static void startResting(void) {
   TEST_ASSERT_TRUE(pump.demand.atRest);
 }
 
-/* The longest control period the pump accepts [ms]. The temperature filter
- * advances by the measured step period, so minutes of it take few steps. */
+/* The longest control period the pump accepts [ms], so minutes of control
+ * take few steps. */
 #define AXIS_SLOW_STEP_MS 100U
-/* One time constant of the fuel-temperature filter [ms]. */
-#define AXIS_TAU_MS (VP37_LIMIT_FT_FILTER_TAU_S * 1000U)
+/* The fuel warms over minutes [ms]. */
+#define AXIS_WARMING_MS 120000U
 
 /* Rest or hold for @p ms of control steps at AXIS_SLOW_STEP_MS, the actuator
  * on the ramp. */
 static void trackSlowly(uint32_t ms) {
   pump.pidTimeUpdate = (float)AXIS_SLOW_STEP_MS;
   for (uint32_t elapsed = 0U; elapsed < ms; elapsed += AXIS_SLOW_STEP_MS) {
-    board.position = pump.demand.desired;
+    board.position = sensorOf(pump.demand.desired);
     fiesta_test_set_millis(hal_millis() + AXIS_SLOW_STEP_MS);
     VP37_process(&pump);
   }
 }
 
-#if VP37_LIMIT_FT_CORRECTION_ENABLED
-/* Correction for a fuel-temperature difference [Hz]. */
-static int32_t correctionFor(int32_t slopeDeciHz, float deltaC) {
-  return (int32_t)lroundf((float)slopeDeciHz * 0.1f * deltaC);
-}
-
-/* Correction a first-order filter reaches @p seconds into a step of
- * @p deltaC from the reference [Hz]. */
-static int32_t correctionAfter(int32_t slopeDeciHz, float deltaC,
-                               float seconds) {
-  return correctionFor(
-      slopeDeciHz,
-      deltaC * (1.0f - expf(-seconds / (float)VP37_LIMIT_FT_FILTER_TAU_S)));
-}
-
-static void test_limit_correction_ignores_a_toggling_degree(void) {
-  // Calibrated at 28 C at rest and 29 C at the top: the reference is 28.5 C,
-  // and the sensor then toggles 28/29 C every 300 ms for two time constants.
-  startPump(-130, 8000, 28, 29, ADJ_STATUS_OK);
-  TEST_ASSERT_EQUAL_INT16(285, pump.feedback.calibrationFtDeciC);
-  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandPercentage(&pump, 0.0f));
-  const uint32_t halfPeriodMs = 3U * AXIS_SLOW_STEP_MS;
-  // A filter of time constant tau keeps a +-A square wave of half period h
-  // within A * h / tau of its mean.
-  const float rippleC =
-      0.5f * ((float)halfPeriodMs * 0.001f) / (float)VP37_LIMIT_FT_FILTER_TAU_S;
-  const int32_t bound = (int32_t)ceilf(
-      (float)VP37_LIMIT_FT_REST_SLOPE_DHZ_PER_C * 0.1f * rippleC);
-  int32_t largest = 0;
-  for (uint32_t half = 0U;
-       half < (2U * VP37_LIMIT_FT_FILTER_TAU_S * 1000U) / halfPeriodMs;
-       half++) {
-    board.fuelTempC = ((half % 2U) == 0U) ? 28 : 29;
-    trackSlowly(halfPeriodMs);
-    const int32_t minCorrection = abs(pump.feedback.limitCorrectionMin);
-    const int32_t maxCorrection = abs(pump.feedback.limitCorrectionMax);
-    largest = (minCorrection > largest) ? minCorrection : largest;
-    largest = (maxCorrection > largest) ? maxCorrection : largest;
-  }
-  TEST_ASSERT_LESS_OR_EQUAL_INT32(bound, largest);
-  TEST_ASSERT_TRUE(pump.demand.atRest);
-}
-
-static void test_limit_correction_follows_a_lasting_step_with_its_lag(void) {
-  startResting();
-  // A 6 C step: no expected correction falls on a half hertz, where the
-  // result depends on how lroundf breaks the tie. Valgrind on arm64 rounds a
-  // tie to even until the fix of KDE bug 489338 (July 2024), so under
-  // Valgrind 3.19 the 80.5 Hz of a 5 C step read 80 instead of 81.
-  board.fuelTempC = 31;
-  const float tau = (float)VP37_LIMIT_FT_FILTER_TAU_S;
-  const int32_t finalMin = correctionFor(VP37_LIMIT_FT_REST_SLOPE_DHZ_PER_C, 6);
-  const int32_t finalMax = correctionFor(VP37_LIMIT_FT_TOP_SLOPE_DHZ_PER_C, 6);
-  TEST_ASSERT_EQUAL_INT32(97, finalMin);
-  TEST_ASSERT_EQUAL_INT32(53, finalMax);
-  // One time constant: about 63 % of the way, not more.
-  trackSlowly(AXIS_TAU_MS);
-  TEST_ASSERT_INT32_WITHIN(
-      2, correctionAfter(VP37_LIMIT_FT_REST_SLOPE_DHZ_PER_C, 6.0f, tau),
-      pump.feedback.limitCorrectionMin);
-  TEST_ASSERT_INT32_WITHIN(
-      2, correctionAfter(VP37_LIMIT_FT_TOP_SLOPE_DHZ_PER_C, 6.0f, tau),
-      pump.feedback.limitCorrectionMax);
-  TEST_ASSERT_LESS_OR_EQUAL_INT32((finalMin * 64) / 100,
-                                  pump.feedback.limitCorrectionMin);
-  // Two time constants: further along the same curve.
-  trackSlowly(AXIS_TAU_MS);
-  TEST_ASSERT_INT32_WITHIN(
-      2, correctionAfter(VP37_LIMIT_FT_REST_SLOPE_DHZ_PER_C, 6.0f, 2.0f * tau),
-      pump.feedback.limitCorrectionMin);
-  // Six time constants: the whole correction.
-  trackSlowly(4U * AXIS_TAU_MS);
-  TEST_ASSERT_INT32_WITHIN(1, finalMin, pump.feedback.limitCorrectionMin);
-  TEST_ASSERT_INT32_WITHIN(1, finalMax, pump.feedback.limitCorrectionMax);
-  TEST_ASSERT_EQUAL_INT32(-130 + pump.feedback.limitCorrectionMin,
-                          pump.feedback.adjustMin);
-  TEST_ASSERT_EQUAL_INT32(8000 + pump.feedback.limitCorrectionMax,
-                          pump.feedback.adjustMax);
-  TEST_ASSERT_EQUAL_INT32(
-      pump.feedback.adjustMin +
-          ((pump.feedback.adjustMax - pump.feedback.adjustMin) / 2),
-      pump.feedback.adjustMiddle);
-  // The measured limits stay as calibrated; the rest follows the bottom.
-  TEST_ASSERT_EQUAL_INT32(-130, pump.feedback.calibratedMin);
-  TEST_ASSERT_EQUAL_INT32(8000, pump.feedback.calibratedMax);
-  TEST_ASSERT_TRUE(pump.demand.atRest);
-  TEST_ASSERT_EQUAL_INT32(pump.feedback.adjustMin, pump.demand.target);
-  TEST_ASSERT_EQUAL_INT32(pump.feedback.adjustMin, pump.demand.desired);
-  TEST_ASSERT_EQUAL_INT32(0, board.lastPwm);
-}
-
-static void test_limit_correction_moves_at_most_one_hertz_a_step(void) {
-  startResting();
-  // The guard behind the filter: a filtered temperature that jumps, which the
-  // filter itself never does, still moves the limits one hertz a step.
-  board.fuelTempC = 35;
-  pump.feedback.fuelTempFilteredC = 35.0f;
-  track(1U);
-  TEST_ASSERT_EQUAL_INT32(-129, pump.feedback.adjustMin);
-  TEST_ASSERT_EQUAL_INT32(8001, pump.feedback.adjustMax);
-  track(9U);
-  TEST_ASSERT_EQUAL_INT32(-120, pump.feedback.adjustMin);
-  TEST_ASSERT_EQUAL_INT32(8010, pump.feedback.adjustMax);
-  track(200U);
-  TEST_ASSERT_EQUAL_INT16(161, pump.feedback.limitCorrectionMin);
-  TEST_ASSERT_EQUAL_INT16(88, pump.feedback.limitCorrectionMax);
-}
-
-static void test_limit_correction_holds_beyond_the_measured_range(void) {
-  startResting();
-  const float maxDeltaC = (float)VP37_LIMIT_FT_MAX_DELTA_C;
-  board.fuelTempC = (int16_t)(25 + VP37_LIMIT_FT_MAX_DELTA_C + 15);
-  trackSlowly(3U * AXIS_TAU_MS);
-  TEST_ASSERT_EQUAL_INT16(
-      correctionFor(VP37_LIMIT_FT_REST_SLOPE_DHZ_PER_C, maxDeltaC),
-      pump.feedback.limitCorrectionMin);
-  TEST_ASSERT_EQUAL_INT16(
-      correctionFor(VP37_LIMIT_FT_TOP_SLOPE_DHZ_PER_C, maxDeltaC),
-      pump.feedback.limitCorrectionMax);
-  board.fuelTempC = (int16_t)(25 - VP37_LIMIT_FT_MAX_DELTA_C - 15);
-  trackSlowly(3U * AXIS_TAU_MS);
-  TEST_ASSERT_EQUAL_INT16(
-      correctionFor(VP37_LIMIT_FT_REST_SLOPE_DHZ_PER_C, -maxDeltaC),
-      pump.feedback.limitCorrectionMin);
-  TEST_ASSERT_EQUAL_INT16(
-      correctionFor(VP37_LIMIT_FT_TOP_SLOPE_DHZ_PER_C, -maxDeltaC),
-      pump.feedback.limitCorrectionMax);
-  TEST_ASSERT_EQUAL_INT32(-130 + pump.feedback.limitCorrectionMin,
-                          pump.feedback.adjustMin);
-}
-
-static void test_limit_filter_freezes_on_a_broken_sensor_and_restarts(void) {
-  startResting();
-  TEST_ASSERT_EQUAL_FLOAT(25.0f, pump.feedback.fuelTempFilteredC);
-  board.fuelTempC = 35;
-  trackSlowly(AXIS_TAU_MS / 2U);
-  const float filtered = pump.feedback.fuelTempFilteredC;
-  const int16_t minCorrection = pump.feedback.limitCorrectionMin;
-  const int16_t maxCorrection = pump.feedback.limitCorrectionMax;
-  TEST_ASSERT_GREATER_THAN_FLOAT(25.0f, filtered);
-  TEST_ASSERT_GREATER_THAN_INT16(0, minCorrection);
-  // A broken sensor keeps the filter and the correction where they are.
-  board.status = ADJ_STATUS_FUEL_TEMP_BROKEN;
-  board.fuelTempC = 60;
-  trackSlowly(AXIS_TAU_MS);
-  TEST_ASSERT_EQUAL_FLOAT(filtered, pump.feedback.fuelTempFilteredC);
-  TEST_ASSERT_EQUAL_INT16(minCorrection, pump.feedback.limitCorrectionMin);
-  TEST_ASSERT_EQUAL_INT16(maxCorrection, pump.feedback.limitCorrectionMax);
-  TEST_ASSERT_EQUAL_INT32(-130 + minCorrection, pump.feedback.adjustMin);
-  // A new calibration starts the filter at its own reference.
-  VP37_stop(&pump);
-  startPump(-100, 8100, 33, 33, ADJ_STATUS_OK);
-  TEST_ASSERT_EQUAL_INT16(330, pump.feedback.calibrationFtDeciC);
-  TEST_ASSERT_EQUAL_FLOAT(33.0f, pump.feedback.fuelTempFilteredC);
-  TEST_ASSERT_EQUAL_INT16(0, pump.feedback.limitCorrectionMin);
-  TEST_ASSERT_EQUAL_INT32(-100, pump.feedback.adjustMin);
-  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandPercentage(&pump, 0.0f));
-  trackSlowly(AXIS_TAU_MS);
-  TEST_ASSERT_EQUAL_INT16(0, pump.feedback.limitCorrectionMin);
-  TEST_ASSERT_EQUAL_INT16(0, pump.feedback.limitCorrectionMax);
-  TEST_ASSERT_EQUAL_INT32(-100, pump.feedback.adjustMin);
-}
-
-static void test_percent_demand_keeps_its_place_as_the_limits_move(void) {
-  startPump(-130, 8000, 25, 25, ADJ_STATUS_OK);
-  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandPercentage(&pump, 50.0f));
-  track(300U);
-  const int32_t before = pump.demand.target;
-  TEST_ASSERT_EQUAL_INT32(before, pump.demand.desired);
-  const uint32_t changedMs = pump.demand.targetChangedMs;
-  board.fuelTempC = 35;
-  track(2000U);
-  // The stored percent maps onto the limits in effect, and the moving limits
-  // neither restart the settle time nor make the target a tracked one.
-  TEST_ASSERT_GREATER_THAN_INT16(0, pump.feedback.limitCorrectionMin);
-  TEST_ASSERT_EQUAL_FLOAT(50.0f, pump.demand.requestedPercent);
-  TEST_ASSERT_EQUAL_INT32(percentTarget(50.0f), pump.demand.target);
-  TEST_ASSERT_GREATER_THAN_INT32(before, pump.demand.target);
-  TEST_ASSERT_EQUAL_INT32(pump.demand.target, pump.demand.desired);
-  TEST_ASSERT_EQUAL_UINT32(changedMs, pump.demand.targetChangedMs);
-  TEST_ASSERT_FALSE(pump.demand.targetMoving);
-  TEST_ASSERT_FALSE(pump.demand.atRest);
-}
-
-static void test_counts_demand_keeps_its_counts_as_the_limits_move(void) {
-  startPump(-130, 8000, 25, 25, ADJ_STATUS_OK);
-  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandValue(&pump, 3000));
-  track(300U);
-  const float percent = pump.demand.requestedPercent;
-  board.fuelTempC = 35;
-  track(4000U);
-  TEST_ASSERT_GREATER_THAN_INT16(30, pump.feedback.limitCorrectionMin);
-  TEST_ASSERT_EQUAL_INT32(3000, pump.demand.target);
-  TEST_ASSERT_EQUAL_INT32(3000, pump.demand.desired);
-  // The percent the telemetry reports follows the counts on the new stroke.
-  TEST_ASSERT_LESS_THAN_FLOAT(percent, pump.demand.requestedPercent);
-  TEST_ASSERT_FLOAT_WITHIN(
-      0.01f,
-      hal_math_map_f32(3000.0f, (float)pump.feedback.adjustMin,
-                       (float)VP37_getPositionDemandMaxValue(&pump), 0.0f,
-                       100.0f),
-      pump.demand.requestedPercent);
-  // A bottom that has risen past a counts demand clamps it, and the clamped
-  // counts stay when the bottom sinks again.
-  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandValue(&pump, -100));
-  const int32_t clamped = pump.demand.target;
-  TEST_ASSERT_EQUAL_INT32(pump.feedback.adjustMin, clamped);
-  TEST_ASSERT_GREATER_THAN_INT32(-100, clamped);
-  TEST_ASSERT_EQUAL_FLOAT(0.0f, pump.demand.requestedPercent);
-  board.fuelTempC = 25;
-  track(4000U);
-  TEST_ASSERT_LESS_THAN_INT32(clamped, pump.feedback.adjustMin);
-  TEST_ASSERT_EQUAL_INT32(clamped, pump.demand.target);
-  TEST_ASSERT_GREATER_THAN_FLOAT(0.0f, pump.demand.requestedPercent);
-}
-static void
-test_normalized_demand_follows_the_full_axis_as_temperature_moves(void) {
-  startPump(-130, 8000, 25, 25, ADJ_STATUS_OK);
-  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setPositionDemandNormalized(&pump, 2048U));
-  const int32_t before = pump.demand.target;
-  const uint32_t changedMs = pump.demand.targetChangedMs;
-  board.fuelTempC = 35;
-  track(2000U);
-  const int32_t width = pump.feedback.adjustMax - pump.feedback.adjustMin;
-  TEST_ASSERT_GREATER_THAN_INT32(before, pump.demand.target);
-  TEST_ASSERT_EQUAL_INT32(pump.feedback.adjustMin + ((width + 1) / 2),
-                          pump.demand.target);
-  TEST_ASSERT_EQUAL_UINT32(changedMs, pump.demand.targetChangedMs);
-}
-#else
-static void test_limits_stay_calibrated_with_the_correction_off(void) {
+/* Both ends of the stroke hold as the fuel warms: the limits and every demand
+ * stay where the calibration put them. */
+static void test_limits_stay_calibrated_as_the_fuel_warms(void) {
   startResting();
   TEST_ASSERT_TRUE(pump.feedback.calibrationFtValid);
   (void)VP37_setPositionDemandPercentage(&pump, 50.0f);
   board.fuelTempC = 40;
   track(400U);
-  TEST_ASSERT_EQUAL_INT16(0, pump.feedback.limitCorrectionMin);
-  TEST_ASSERT_EQUAL_INT16(0, pump.feedback.limitCorrectionMax);
-  TEST_ASSERT_EQUAL_INT32(-130, pump.feedback.adjustMin);
-  TEST_ASSERT_EQUAL_INT32(8000, pump.feedback.adjustMax);
+  TEST_ASSERT_EQUAL_INT32(-130, VP37_sensorMin(&pump.feedback));
+  TEST_ASSERT_EQUAL_INT32(8000, VP37_sensorMax(&pump.feedback));
   TEST_ASSERT_EQUAL_INT32(percentTarget(50.0f), pump.demand.target);
-  trackSlowly(AXIS_TAU_MS);
-  TEST_ASSERT_EQUAL_FLOAT(25.0f, pump.feedback.fuelTempFilteredC);
-  TEST_ASSERT_EQUAL_INT32(-130, pump.feedback.adjustMin);
+  board.fuelTempC = 85;
+  trackSlowly(AXIS_WARMING_MS);
+  TEST_ASSERT_EQUAL_INT32(-130, VP37_sensorMin(&pump.feedback));
+  TEST_ASSERT_EQUAL_INT32(8000, VP37_sensorMax(&pump.feedback));
+  TEST_ASSERT_EQUAL_INT32(percentTarget(50.0f), pump.demand.target);
 }
-#endif
 
 #if VP37_TELEMETRY_ENABLED
 // ── Native calibration report ───────────────────────────────────────────────
@@ -1043,6 +1155,7 @@ static void test_calibration_report_prints_the_signed_position(void) {
 int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_feedback_caches_diagnostics_without_using_their_position);
+  RUN_TEST(test_reading_converts_onto_the_stroke);
   RUN_TEST(test_position_above_the_baseline_reads_negative);
   RUN_TEST(test_position_near_the_baseline_keeps_its_signed_value);
   RUN_TEST(test_signal_loss_and_pending_baseline_keep_the_last_position);
@@ -1050,13 +1163,21 @@ int main(void) {
   RUN_TEST(test_full_diagnostic_queue_cannot_delay_the_signal_loss_stop);
   RUN_TEST(test_calibration_keeps_a_rest_above_the_baseline_below_zero);
   RUN_TEST(test_learn_reference_and_reuse_with_new_baseline_and_temperature);
+  RUN_TEST(test_mismatched_reference_keeps_the_pump_stopped);
+  RUN_TEST(test_reference_from_the_hot_end_applies_at_a_cold_start);
   RUN_TEST(test_mismatched_reference_uses_third_sweep_as_tie_breaker);
   RUN_TEST(test_no_reference_saved_after_inconsistent_sweeps);
   RUN_TEST(test_calibration_aborts_when_permission_is_lost);
-  RUN_TEST(test_unreliable_fuel_temperature_uses_measured_axis_without_save);
+  RUN_TEST(test_one_refusal_during_max_ends_this_attempt);
+  RUN_TEST(test_calibration_without_permission_does_not_start);
+  RUN_TEST(test_calibration_closes_an_open_stop_valve_first);
+  RUN_TEST(test_storage_without_the_valve_rule_leaves_the_valve_alone);
+  RUN_TEST(test_broken_fuel_sensor_still_learns_and_reuses_the_reference);
   RUN_TEST(test_cold_start_learns_and_uses_the_flash_record_passively);
   RUN_TEST(test_failed_reference_write_keeps_current_calibration);
   RUN_TEST(test_bad_supply_keeps_calibration_passive);
+  RUN_TEST(test_charging_rail_above_the_adjustometer_range_calibrates);
+  RUN_TEST(test_stop_valve_that_does_not_open_keeps_a_reused_axis_stopped);
   RUN_TEST(test_normalized_scale_spans_the_axis_and_respects_demand_limit);
   RUN_TEST(test_calibration_takes_the_mean_fuel_temperature_of_both_ends);
   RUN_TEST(test_calibration_with_a_broken_fuel_sensor_has_no_reference);
@@ -1064,18 +1185,7 @@ int main(void) {
   RUN_TEST(test_bottom_below_zero_rests_at_zero_demand);
   RUN_TEST(test_negative_target_ramps_holds_and_returns_to_rest);
   RUN_TEST(test_uncalibrated_pump_has_no_position_limits);
-#if VP37_LIMIT_FT_CORRECTION_ENABLED
-  RUN_TEST(test_limit_correction_ignores_a_toggling_degree);
-  RUN_TEST(test_limit_correction_follows_a_lasting_step_with_its_lag);
-  RUN_TEST(test_limit_correction_moves_at_most_one_hertz_a_step);
-  RUN_TEST(test_limit_correction_holds_beyond_the_measured_range);
-  RUN_TEST(test_limit_filter_freezes_on_a_broken_sensor_and_restarts);
-  RUN_TEST(test_percent_demand_keeps_its_place_as_the_limits_move);
-  RUN_TEST(test_counts_demand_keeps_its_counts_as_the_limits_move);
-  RUN_TEST(test_normalized_demand_follows_the_full_axis_as_temperature_moves);
-#else
-  RUN_TEST(test_limits_stay_calibrated_with_the_correction_off);
-#endif
+  RUN_TEST(test_limits_stay_calibrated_as_the_fuel_warms);
 #if VP37_TELEMETRY_ENABLED
   RUN_TEST(test_report_does_not_access_the_feedback_bus);
   RUN_TEST(test_calibration_report_prints_the_signed_position);

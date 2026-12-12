@@ -51,9 +51,11 @@ void dtcManagerSetActiveDetail(uint16_t code, bool active, uint8_t detail);
 uint8_t dtcManagerGetDetail(uint16_t code);
 
 /**
- * @brief Retry DTC persistence work left pending by a transient storage error.
+ * @brief Persist DTC changes deferred by engine operation or a storage error.
  *
- * Call from the core-0 service loop. Retries are rate-limited internally.
+ * Call from the core-0 service loop. With a stopped pump, pending writes
+ * retry after a quiet Hall interval. A ready pump can grant one storage
+ * window per stop; a refused request waits for the next eligible poll.
  */
 void dtcManagerPoll(void);
 

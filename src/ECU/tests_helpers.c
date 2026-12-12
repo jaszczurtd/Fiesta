@@ -798,6 +798,21 @@ bool tickTests(void) { return fiesta_test_tick(); }
 
 bool testsRunning(void) { return fiesta_test_running(); }
 
+bool testsDrivingDemand(void) {
+  bool driving = false;
+  if (fiesta_test_running()) {
+    const uint32_t active = fiesta_test_active_id();
+    size_t count = 0U;
+    const ecu_test_t *const suite = testsSuite(&count);
+    for (size_t i = 0U; i < count; i++) {
+      if (suite[i].id == active) {
+        driving = suite[i].drivesDemand;
+      }
+    }
+  }
+  return driving;
+}
+
 /** @brief Whether @p line is the bare stop command, `X` or `x`. */
 static bool isStopCommand(const char *line) {
   return (testsHelpersUpper(line[0]) == 'X') && (line[1] == '\0');
@@ -872,6 +887,8 @@ void tickTestsHandleSerialLine(const char *line) { (void)line; }
 const char *testsActiveName(void) { return NULL; }
 
 bool testsRunning(void) { return false; }
+
+bool testsDrivingDemand(void) { return false; }
 
 void testsPrintEvents(void) {}
 

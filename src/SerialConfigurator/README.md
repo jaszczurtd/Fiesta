@@ -222,27 +222,36 @@ for interlocks, console-only tests and status freshness.
 ## Reset or repeat the VP37 calibration
 
 The ECU page also has a **VP37 calibration** sub-tab. It shows whether the
-pump runs with a calibrated stroke, the result of the latest start-up
+actuator is ready to use its calibrated stroke, the result of the latest start-up
 attempt, where the stroke in use comes from, its MIN, MID and MAX, and
 whether flash holds a reference for the next start. Positions are
 Adjustometer frequencies below its baseline, in Hz. The panel refreshes once
 a second while it is visible. Firmware without these commands shows a
 message instead.
 
-Two buttons act on the calibration. Each asks for a confirmation first, and
-both need the engine stopped:
+Both buttons ask for confirmation.
 
-- **Reset saved min/mid/max** deletes the saved reference. The pump keeps
-  running with its stroke, and the next start measures a new one.
-- **Force calibration** stops the pump and runs the full calibration now.
-  The ECU saves the new reference as soon as two sweeps agree. A run that
-  gives up before that leaves the old reference in flash; either way the
-  actuator drive stays off until the next forced calibration or start.
+- **Reset saved min/mid/max** deletes the reference in flash. The current
+  stroke stays in use until the next start, which measures a new one. Stop
+  the engine and release the pedal first. With the shaft at rest and the
+  drive idle, the ECU can close the stop valve briefly for the flash write.
+  A turning shaft, active drive, calibration or functional test blocks the
+  erase.
+- **Force calibration** closes the stop valve to stop a running engine before
+  the first sweep. The valve stays closed throughout the sweeps, even if the
+  shaft is still coasting. If the shaft still turns at the end of the
+  attempt, the ECU keeps the valve closed and the actuator PWM at zero.
+  It waits for 500 ms without a Hall edge before repeating the measurement.
+  A successful forced calibration reopens the valve with the shaft at rest.
+  Ordinary start-up calibration also permits cranking. If all attempts
+  fail, the drive stays off until the next forced calibration or start.
 
 The ECU does not answer while it sweeps, so the window can pause for a moment
 when a poll hits a sweep. The panel says that it waits and shows the result
 once the ECU answers again. The ECU refuses a forced calibration while one
-already runs or waits to repeat, and while a functional test runs.
+already runs or waits to repeat, and while a functional test runs. A long
+coast can outlast the configurator's 90 s wait. Refresh the status to see
+whether the ECU has completed its retry.
 
 ```bash
 ./build/serial-configurator-cli vp37-cal-status --module ECU

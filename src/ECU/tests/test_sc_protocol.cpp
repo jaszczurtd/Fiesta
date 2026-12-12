@@ -12,6 +12,7 @@
 #include "hal/storage/hal_eeprom.h"
 #include "hal/storage/hal_kv.h"
 #include "hal/system/hal_system.h"
+#include "rpm.h"
 #include "sensors.h"
 #include "testable/ecuParams_testable.h"
 #include "vp37_adapter.h"
@@ -475,9 +476,9 @@ static VP37InitStatus scriptedVp37Init(VP37Pump *pump,
   pump->feedback.calibrationDone = started;
   pump->feedback.calibrationSource =
       started ? VP37_CAL_SOURCE_REUSED : VP37_CAL_SOURCE_NONE;
-  pump->feedback.adjustMin = -12;
-  pump->feedback.adjustMiddle = 4103;
-  pump->feedback.adjustMax = 8218;
+  // The status reports the installed stroke on the sensor scale.
+  pump->feedback.calibratedMin = -12;
+  pump->feedback.calibratedMax = 8218;
   pump->feedback.referenceRestHz = 34730;
   pump->feedback.referenceTopHz = 26511;
   pump->feedback.referenceFtDeciC = 200;
@@ -490,6 +491,10 @@ void test_vp37_calibration_status_reports_the_installed_stroke(void) {
   VP37Pump *pump = &getECUContext()->injectionPump;
   *pump = VP37Pump{};
   pwm_init();
+  // The start refuses without the engine speed interrupt and closes the stop
+  // valve through the expander; give it both, as the firmware start does.
+  initSensors();
+  TEST_ASSERT_EQUAL_INT(HAL_OK, RPM_create());
   vp37AdapterSetInitForTest(scriptedVp37Init);
   performHello();
   // Core 0 holds the pump until the first attempt ends: no stroke yet.

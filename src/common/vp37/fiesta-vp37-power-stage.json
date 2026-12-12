@@ -2,7 +2,7 @@
   "$schema": "../../JaszczurHAL/config/hardware/binding.schema.json",
   "schemaVersion": 1,
   "compatible": "fiesta,vp37-power-stage",
-  "description": "VP37 actuator drive and its measurement: low-side MOSFET PWM channels of the quantity and timing actuators, the source shunt of the quantity MOSFET, the supply divider and the drive enable. Each firmware wires its own pins; the parts and values are those of every stage of this type.",
+  "description": "VP37 actuator drive and its measurement: low-side MOSFET PWM channels of the quantity and timing actuators, the source shunt of the quantity MOSFET, the supply divider and the enable output, which switches the pump stop valve. Each firmware wires its own pins; the parts and values are those of every stage of this type.",
   "domain": "custom",
   "signals": {
     "quantityPwm": { "direction": "output", "required": true, "domains": ["soc-gpio"] },

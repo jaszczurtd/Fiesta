@@ -1,6 +1,6 @@
 // The bench side of the VP37 module: board services on the test stand's own
-// hardware. The power stage is the twin of the ECU one, the drive enable is a
-// plain GPIO, and the Adjustometer transfer owns the I2C bus alone, so it
+// hardware. The power stage is the twin of the ECU one, the stop valve output
+// is a plain GPIO, and the Adjustometer transfer owns the I2C bus alone, so it
 // needs no bus mutex.
 
 #include "vp37_bench_adapter.h"
@@ -32,8 +32,9 @@ vp37BenchSaveCalibration(const VP37CalibrationReference *reference) {
   return status == HAL_OK ? VP37_saveCalibrationToKv(reference) : status;
 }
 
-static bool vp37BenchSweepAllowed(void) {
-  // This board operates the pump on a stationary fixture.
+static bool vp37BenchCalibrationPermitted(void) {
+  // This board operates the pump on a stationary fixture and follows its own
+  // rules: the calibration does not depend on the stop valve.
   return true;
 }
 
@@ -91,11 +92,11 @@ static void vp37BenchWriteTiming(int32_t command) {
   vp37BenchWrite(s_timingChannel, command);
 }
 
-static void vp37BenchSetEnabled(bool enabled) {
-  hal_gpio_write(JH_HW_NODE_VP37_PIN_ENABLE, enabled);
+static void vp37BenchSetStopValveOpen(bool open) {
+  hal_gpio_write(JH_HW_NODE_VP37_PIN_ENABLE, open);
 }
 
-static bool vp37BenchEnabled(void) {
+static bool vp37BenchStopValveOpen(void) {
   return hal_gpio_read(JH_HW_NODE_VP37_PIN_ENABLE);
 }
 
@@ -108,8 +109,8 @@ static hal_status_t vp37BenchAdjustometerTransfer(uint8_t reg, uint8_t *data,
 static const VP37Callbacks k_vp37BenchCallbacks = {
     .writeQuantityPwm = vp37BenchWriteQuantity,
     .writeTimingPwm = vp37BenchWriteTiming,
-    .setDriveEnabled = vp37BenchSetEnabled,
-    .driveEnabled = vp37BenchEnabled,
+    .setStopValveOpen = vp37BenchSetStopValveOpen,
+    .stopValveOpen = vp37BenchStopValveOpen,
     .adjustometerTransfer = vp37BenchAdjustometerTransfer,
     .feedWatchdog = watchdog_feed,
 };
@@ -120,7 +121,7 @@ VP37InitStatus vp37BenchAdapterStart(VP37Pump *pump) {
   static const VP37CalibrationStorage storage = {
       .load = VP37_loadCalibrationFromKv,
       .save = vp37BenchSaveCalibration,
-      .allowed = vp37BenchSweepAllowed,
+      .calibrationPermitted = vp37BenchCalibrationPermitted,
   };
   /* A forced start measures the stroke again: it reads no reference, so the
    * full sweeps run, and saves the new one as soon as two of them agree. A
@@ -128,7 +129,7 @@ VP37InitStatus vp37BenchAdapterStart(VP37Pump *pump) {
   static const VP37CalibrationStorage forcedStorage = {
       .load = vp37BenchLoadNothing,
       .save = vp37BenchSaveCalibration,
-      .allowed = vp37BenchSweepAllowed,
+      .calibrationPermitted = vp37BenchCalibrationPermitted,
   };
   VP37InitStatus status = VP37_INIT_OUTPUT_UNAVAILABLE;
 
@@ -178,8 +179,14 @@ VP37InitStatus vp37BenchAdapterStart(VP37Pump *pump) {
     }
     HAL_ATOMIC_STORE(&s_demandHeldWord, s_calibrationForced ? 1U : 0U,
                      HAL_ATOMIC_RELAXED);
+    // The storage leaves closesStopValve false: the bench calibrates whatever
+    // the stop valve does and never waits for its readback.
     status =
         vp37BenchInit(pump, s_calibrationForced ? &forcedStorage : &storage);
+    if (status == VP37_INIT_OK) {
+      // A running pump gets the valve open, as before the calibration rule.
+      VP37_setStopValveOpen(pump, true);
+    }
   } else {
     derr("VP37 bench drive outputs are not initialized");
   }

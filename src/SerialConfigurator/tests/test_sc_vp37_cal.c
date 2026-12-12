@@ -189,23 +189,26 @@ static int test_actions_need_authentication_and_map_refusals(void) {
   TEST_ASSERT(s_ecu.vp37_clears == 0u && s_ecu.vp37_runs == 0u, "nothing done");
 
   s_ecu.authenticated = true;
+  s_ecu.vp37_drive_active = true;
   TEST_ASSERT(sc_vp37_cal_clear(&transport, MOCK_PATH, error, sizeof(error)) ==
-                  SC_VP37_CAL_ACTION_OK,
-              "clear");
-  TEST_ASSERT(sc_vp37_cal_run(&transport, MOCK_PATH, error, sizeof(error)) ==
-                  SC_VP37_CAL_ACTION_OK,
-              "run");
-  TEST_ASSERT(s_ecu.vp37_clears == 1u && s_ecu.vp37_runs == 1u, "both done");
+                  SC_VP37_CAL_ACTION_ERR_BUSY,
+              "an active actuator blocks the flash erase");
+  TEST_ASSERT(strstr(error, "BUSY") != NULL, "firmware reply kept");
+  TEST_ASSERT(s_ecu.vp37_clears == 0u, "reference kept");
 
+  s_ecu.vp37_drive_active = false;
   s_ecu.engine_running = true;
   TEST_ASSERT(sc_vp37_cal_clear(&transport, MOCK_PATH, error, sizeof(error)) ==
-                  SC_VP37_CAL_ACTION_ERR_ENGINE_RUNNING,
-              "clear with the engine running");
-  TEST_ASSERT(strstr(error, "ENGINE_RUNNING") != NULL, "firmware reply kept");
+                  SC_VP37_CAL_ACTION_ERR_BUSY,
+              "a turning shaft blocks the erase even with the drive idle");
   TEST_ASSERT(sc_vp37_cal_run(&transport, MOCK_PATH, error, sizeof(error)) ==
-                  SC_VP37_CAL_ACTION_ERR_ENGINE_RUNNING,
-              "run with the engine running");
+                  SC_VP37_CAL_ACTION_OK,
+              "a forced run can cut fuel to a running engine");
   s_ecu.engine_running = false;
+  TEST_ASSERT(sc_vp37_cal_clear(&transport, MOCK_PATH, error, sizeof(error)) ==
+                  SC_VP37_CAL_ACTION_OK,
+              "a parked ECU permits an erase with the drive idle");
+  TEST_ASSERT(s_ecu.vp37_clears == 1u && s_ecu.vp37_runs == 1u, "both done");
 
   s_ecu.vp37_storage_fails = true;
   TEST_ASSERT(sc_vp37_cal_clear(&transport, MOCK_PATH, error, sizeof(error)) ==
@@ -213,7 +216,12 @@ static int test_actions_need_authentication_and_map_refusals(void) {
               "failed flash write");
 
   /* BUSY names a calibration or a test in progress: one request, no retry. */
+  s_ecu.vp37_storage_fails = false;
   s_ecu.vp37_busy = true;
+  TEST_ASSERT(sc_vp37_cal_clear(&transport, MOCK_PATH, error, sizeof(error)) ==
+                  SC_VP37_CAL_ACTION_ERR_BUSY,
+              "a calibration or test blocks erasing");
+  TEST_ASSERT(s_ecu.vp37_clears == 1u, "no second erase");
   const unsigned sent = s_ecu.sent;
   TEST_ASSERT(sc_vp37_cal_run(&transport, MOCK_PATH, error, sizeof(error)) ==
                   SC_VP37_CAL_ACTION_ERR_BUSY,

@@ -5,7 +5,6 @@
 
 #include "vp37_internal.h"
 
-#include "../fiesta_sensor_helpers.h"
 #include "../vp37_drive_config.h"
 #include <math.h>
 #include <string.h>
@@ -24,7 +23,6 @@ typedef struct {
 } VP37Cycle;
 
 static void VP37_positionCycle(VP37Pump *self);
-static void VP37_followLimits(VP37Pump *self);
 static void VP37_beginCycle(const VP37Pump *self, VP37Cycle *cycle);
 static void VP37_rampDemand(VP37Pump *self, const VP37Cycle *cycle);
 static void VP37_blendMotion(VP37Pump *self, const VP37Cycle *cycle);
@@ -55,8 +53,8 @@ hal_status_t VP37_setCallbacks(VP37Pump *self, const VP37Callbacks *callbacks) {
   if ((self != NULL) && (callbacks != NULL) &&
       (callbacks->writeQuantityPwm != NULL) &&
       (callbacks->writeTimingPwm != NULL) &&
-      (callbacks->setDriveEnabled != NULL) &&
-      (callbacks->driveEnabled != NULL) &&
+      (callbacks->setStopValveOpen != NULL) &&
+      (callbacks->stopValveOpen != NULL) &&
       (callbacks->adjustometerTransfer != NULL)) {
     if (self->vp37Initialized || self->servicesFixed) {
       status = HAL_ESTATE;
@@ -117,6 +115,15 @@ const char *VP37_initStatusName(VP37InitStatus status) {
   return name;
 }
 
+bool VP37_checkDriveHandover(VP37Pump *self, uint32_t baselineHz) {
+  return (self != NULL) && VP37_hasCallbacks(self) &&
+         VP37_updateAdjustometerPosition(self) && self->feedback.fresh &&
+         VP37_readingHasPosition(&self->adjustometer.last) &&
+         VP37_calibrationSupplyValid() &&
+         (self->adjustometer.last.baselineHz == baselineHz) &&
+         self->callbacks.driveAllowed();
+}
+
 VP37InitStatus VP37_init(VP37Pump *self) {
   return VP37_initWithCalibration(self, NULL);
 }
@@ -133,12 +140,16 @@ VP37InitStatus VP37_initWithCalibration(VP37Pump *self,
     return VP37_INIT_OUTPUT_UNAVAILABLE;
   }
   self->servicesFixed = true;
+  const bool controlsValve = (storage == NULL) || storage->closesStopValve;
 
   if (storage != NULL) {
     self->feedback.calibrationDone = false;
     self->callbacks.writeQuantityPwm(0);
     self->callbacks.writeTimingPwm(0);
-    self->callbacks.setDriveEnabled(false);
+  }
+  if (controlsValve) {
+    // The pump delivers no fuel while the calibration moves the actuator.
+    self->callbacks.setStopValveOpen(false);
   }
   if (!VP37_waitForAdjustometerBaseline(self)) {
     derr_limited("VP37 init baseline",
@@ -169,16 +180,16 @@ VP37InitStatus VP37_initWithCalibration(VP37Pump *self,
   // Positions are signed: validity flags, not values, say what is missing.
   self->demand.target = 0;
   self->demand.targetValid = false;
-  self->demand.countsDemand = false;
-  self->demand.normalizedDemand = false;
-  self->demand.normalizedRequest = 0U;
   self->demand.desired = 0;
   self->demand.desiredPosition = 0.0f;
   self->demand.desiredValid = false;
   self->feedback.position = 0;
+  self->feedback.sensorPosition = 0;
   self->feedback.positionValid = false;
   self->feedback.commLostSince = 0;
   self->feedback.commFailed = false;
+  self->feedback.acceptedUs = 0U;
+  self->feedback.acceptedValid = false;
   self->pid.error = 0;
   self->feedforward.pwm = VP37_PWM_FF_AT_MIN;
   self->feedforward.riseBlend = 0.0f;
@@ -195,9 +206,6 @@ VP37InitStatus VP37_initWithCalibration(VP37Pump *self,
   self->output.lastPWMval = -1;
   self->output.finalPWM = VP37_PWM_MIN;
   self->supply.localVolts = 0.0f;
-  self->supply.previousLocalVolts = 0.0f;
-  self->supply.localScale = 1.0f;
-  self->supply.localReady = false;
   self->supply.overRange = false;
   self->supply.faults = 0U;
   self->pidTimeUpdate = VP37_PID_TIME_UPDATE;
@@ -300,6 +308,18 @@ VP37InitStatus VP37_initWithCalibration(VP37Pump *self,
   self->feedforward.mapTrimEnabled = false;
   self->pid.integralHoldEntered = false;
   self->feedforward.mapTrimTransfers = 0U;
+  for (uint32_t i = 0U; i < COUNTOF(self->feedforward.releaseTrim); i++) {
+    self->feedforward.releaseTrim[i] = 0.0f;
+  }
+  self->feedforward.releaseTrimApplied = 0.0f;
+  self->feedforward.releaseTrimHoldPercent = 0.0f;
+  self->feedforward.releaseTrimHoldPwm = 0.0f;
+  self->feedforward.releaseTrimSettledS = 0.0f;
+  self->feedforward.releaseTrimHoldValid = false;
+  self->feedforward.releaseTrimCommits = 0U;
+  self->feedforward.releaseTrimHandoverPending = false;
+  self->feedforward.releaseTrimHandedOver = false;
+  self->feedforward.releaseTrimRemainder = 0.0f;
   // The bench cap equals the bottom of the position profile, so it only ever
   // limits what a console command lowered.
 #if VP37_TELEMETRY_ENABLED
@@ -325,23 +345,23 @@ VP37InitStatus VP37_initWithCalibration(VP37Pump *self,
 
   if (!VP37_startupCalibration(self, storage)) {
     (void)VP37_updateAdjustometerPosition(self);
-    VP37_enableVP37(self, false);
+    if (controlsValve) {
+      VP37_setStopValveOpen(self, false);
+    }
     return self->feedback.calibrationInterrupted
                ? VP37_INIT_CALIBRATION_INTERRUPTED
                : VP37_INIT_CALIBRATION_FAILED;
   }
   const uint32_t calibrationBaseline = self->adjustometer.last.baselineHz;
-  const bool feedbackRead = VP37_updateAdjustometerPosition(self);
-  if ((storage != NULL) &&
-      (!self->callbacks.driveAllowed() || !feedbackRead ||
-       !self->feedback.fresh ||
-       !VP37_readingHasPosition(&self->adjustometer.last) ||
-       ((self->adjustometer.last.status & ADJ_STATUS_VOLTAGE_BAD) != 0U) ||
-       (self->adjustometer.last.baselineHz != calibrationBaseline))) {
+  if (storage == NULL) {
+    (void)VP37_updateAdjustometerPosition(self);
+  } else if (!VP37_checkDriveHandover(self, calibrationBaseline)) {
     // The axis qualified; the conditions to hand it over did not hold.
     self->feedback.calibrationDone = false;
     self->feedback.calibrationInterrupted = true;
     return VP37_INIT_CALIBRATION_INTERRUPTED;
+  } else {
+    /* The axis qualified and the drive takes it over. */
   }
   self->demand.targetValid = false;
   // Calibration leaves the actuator at the bottom, so the first demand ramps
@@ -352,17 +372,31 @@ VP37InitStatus VP37_initWithCalibration(VP37Pump *self,
   self->demand.desiredPosition = (float)self->feedback.adjustMin;
   self->demand.desiredValid = true;
 
-  VP37_enableVP37(self, self->feedback.calibrationDone);
+  if (controlsValve) {
+    VP37_setStopValveOpen(self, self->feedback.calibrationDone);
+  }
+  if (controlsValve && self->feedback.calibrationDone &&
+      !self->callbacks.stopValveOpen()) {
+    // A valve output that does not read back open leaves the engine without
+    // fuel, or opens the valve later with any other write to the same
+    // expander. Withdraw the request and hold the command at zero.
+    VP37_setStopValveOpen(self, false);
+    self->callbacks.writeQuantityPwm(0);
+    self->feedback.calibrationDone = false;
+    self->feedback.calibrationInterrupted = true;
+    derr("VP37 init: the stop valve output did not open");
+    return VP37_INIT_CALIBRATION_INTERRUPTED;
+  }
 
   self->vp37Initialized = true;
   VP37_publish(self);
   return VP37_INIT_OK;
 }
 
-void VP37_enableVP37(VP37Pump *self, bool enable) {
+void VP37_setStopValveOpen(VP37Pump *self, bool open) {
   if (VP37_hasCallbacks(self)) {
-    self->callbacks.setDriveEnabled(enable);
-    VP37_recordDiagnostic(self, VP37_DIAG_ENABLED, enable ? 1U : 0U, 0U);
+    self->callbacks.setStopValveOpen(open);
+    VP37_recordDiagnostic(self, VP37_DIAG_STOP_VALVE, open ? 1U : 0U, 0U);
   }
 }
 
@@ -386,15 +420,15 @@ void VP37_stop(VP37Pump *self) {
   if (VP37_hasCallbacks(self)) {
     self->callbacks.writeQuantityPwm(0);
   }
-  VP37_enableVP37(self, false);
+  VP37_setStopValveOpen(self, false);
 }
 
 bool VP37_isReady(const VP37Pump *self) {
   return self->vp37Initialized && self->feedback.calibrationDone;
 }
 
-bool VP37_isVP37Enabled(VP37Pump *self) {
-  return VP37_hasCallbacks(self) && self->callbacks.driveEnabled();
+bool VP37_isStopValveOpen(VP37Pump *self) {
+  return VP37_hasCallbacks(self) && self->callbacks.stopValveOpen();
 }
 
 /**
@@ -435,19 +469,14 @@ static int32_t VP37_demandTop(const VP37Pump *self) {
 /**
  * @brief Hand one accepted demand to the control loop.
  * @param self Controller instance, already checked and calibrated.
- * @param percent Position in percent of the calibrated stroke.
- * @param target The same position in feedback counts.
- * @param counts True when the caller gave the position in counts.
- * @note Both entry points end here, so the loop sees one demand whichever
+ * @param percent Position in percent of the usable stroke.
+ * @param target The same position [stroke units].
+ * @note Every entry point ends here, so the loop sees one demand whichever
  * unit the caller works in, and the settle timer restarts only when the
  * target really moves.
  */
-
-static void VP37_publishDemand(VP37Pump *self, float percent, int32_t target,
-                               bool counts) {
+static void VP37_publishDemand(VP37Pump *self, float percent, int32_t target) {
   self->demand.requestedPercent = percent;
-  self->demand.countsDemand = counts;
-  self->demand.normalizedDemand = false;
   if (!self->demand.targetValid || (target != self->demand.target)) {
     // A target that changes again within the settle time is being tracked;
     // a lone rising step is a standing target from its first cycle. A lone
@@ -465,10 +494,11 @@ static void VP37_publishDemand(VP37Pump *self, float percent, int32_t target,
 }
 
 /**
- * @brief Position a percent demand stands for on the stroke in effect.
+ * @brief Position a percent demand stands for on the stroke.
  * @param self Calibrated controller instance.
  * @param percent Demand already clamped to 0..100 %.
- * @return The position between the bottom and the physical limit [Hz].
+ * @return The position between the bottom and the physical limit [stroke
+ * units].
  */
 static int32_t VP37_percentTarget(const VP37Pump *self, float percent) {
   return (int32_t)hal_math_map_f32(percent, 0.0f, 100.0f,
@@ -477,10 +507,10 @@ static int32_t VP37_percentTarget(const VP37Pump *self, float percent) {
 }
 
 /**
- * @brief Percent a counts target stands for on the stroke in effect.
+ * @brief Percent a target stands for on the stroke.
  * @param self Calibrated controller instance.
  * @param target Position already clamped to the bottom and the physical
- * limit [Hz].
+ * limit [stroke units].
  * @return The demand in percent of the usable stroke.
  */
 static float VP37_targetPercent(const VP37Pump *self, int32_t target) {
@@ -493,8 +523,7 @@ hal_status_t VP37_setPositionDemandPercentage(VP37Pump *self, float percent) {
   if (status == HAL_OK) {
     const bool valid = isfinite(percent);
     const float requested = valid ? hal_constrain(percent, 0.0f, 100.0f) : 0.0f;
-    VP37_publishDemand(self, requested, VP37_percentTarget(self, requested),
-                       false);
+    VP37_publishDemand(self, requested, VP37_percentTarget(self, requested));
     status = valid ? HAL_OK : HAL_EINVAL;
   }
   return status;
@@ -505,12 +534,15 @@ hal_status_t VP37_setPositionDemandValue(VP37Pump *self, int32_t value) {
   if (status == HAL_OK) {
     const int32_t target =
         hal_constrain(value, self->feedback.adjustMin, VP37_demandTop(self));
-    // Percent follows the counts, so telemetry and the rest policy read the
-    // same demand whichever entry point set it.
-    VP37_publishDemand(self, VP37_targetPercent(self, target), target, true);
+    // Percent follows the position, so telemetry and the rest policy read
+    // the same demand whichever entry point set it.
+    VP37_publishDemand(self, VP37_targetPercent(self, target), target);
   }
   return status;
 }
+
+JB_STATIC_ASSERT(VP37_POSITION_NORMALIZED_MAX == (unsigned)VP37_STROKE_UNITS,
+                 "the normalized scale is the stroke units");
 
 uint16_t VP37_normalizePosition(int32_t position, int32_t min, int32_t max) {
   const int64_t width = (int64_t)max - (int64_t)min;
@@ -554,9 +586,7 @@ hal_status_t VP37_setPositionDemandNormalized(VP37Pump *self, uint16_t value) {
     return HAL_ESTATE;
   }
   const int32_t target = VP37_normalizedTarget(self, value);
-  VP37_publishDemand(self, VP37_targetPercent(self, target), target, false);
-  self->demand.normalizedDemand = true;
-  self->demand.normalizedRequest = value;
+  VP37_publishDemand(self, VP37_targetPercent(self, target), target);
   return HAL_OK;
 }
 
@@ -722,6 +752,42 @@ TESTABLE_STATIC int32_t VP37_latchLockStep(VP37LatchLock *lock,
   return whole;
 }
 
+void VP37_monitorAdjustometer(VP37Pump *self) {
+  if ((self == NULL) || self->vp37Initialized || !VP37_hasCallbacks(self)) {
+    return;
+  }
+  const uint32_t nowMs = hal_millis();
+  if (self->monitorStarted && !hal_elapsed_u32(nowMs, self->monitorLastMs,
+                                               VP37_ADJ_MONITOR_PERIOD_MS)) {
+    return;
+  }
+  self->monitorStarted = true;
+  self->monitorLastMs = nowMs;
+  (void)VP37_updateAdjustometerPosition(self);
+  // Control reads the divider in every step; a pump at a standstill would
+  // otherwise report the reading it had when it stopped.
+  self->supply.localVolts = VP37_readLocalSupplyVolts();
+  VP37_publish(self);
+}
+
+/**
+ * @brief Whether a failed read ends the drive now.
+ * @param self Pump whose last read failed; controlDueUs already holds the
+ * start of the next step.
+ * @return True when the next step, reaching its read as late as this one did
+ * and failing as slowly, could decide only after VP37_ADJ_COMM_CUTOFF_MS from
+ * the last frame received, or when no frame was ever received.
+ */
+static bool VP37_commCutoffDue(const VP37Pump *self) {
+  const uint32_t cutoffUs = VP37_ADJ_COMM_CUTOFF_MS * 1000U;
+  const uint32_t nextDecisionUs =
+      self->controlDueUs + self->latchLock.readOffsetUs + self->feedback.readUs;
+  // A decision exactly at the cutoff still ends the drive within it.
+  return !self->feedback.acceptedValid ||
+         hal_elapsed_u32(nextDecisionUs, self->feedback.acceptedUs,
+                         cutoffUs + 1U);
+}
+
 void VP37_process(VP37Pump *self) {
   if (!self->vp37Initialized) {
     // A stop outside the step: publish it once and complete a running trace.
@@ -729,6 +795,8 @@ void VP37_process(VP37Pump *self) {
 #if VP37_TELEMETRY_ENABLED
     VP37_traceStop();
 #endif
+    // No control, but the Adjustometer keeps its host.
+    VP37_monitorAdjustometer(self);
     return;
   }
   // DMA ownership is shorter than a position step; retain blocks promptly.
@@ -788,11 +856,16 @@ void VP37_process(VP37Pump *self) {
 
   // The latch lock keeps the distance from this read to the latch.
   self->latchLock.readOffsetUs = hal_micros() - nowUs;
-  const bool feedbackOk = VP37_updateAdjustometerPosition(self);
+  // The Hall limit also applies during a failed or slow feedback transfer.
+  const bool driveBeforeRead = self->callbacks.driveAllowed();
+  const bool feedbackOk =
+      driveBeforeRead && VP37_updateAdjustometerPosition(self);
   (void)VP37_acquireCurrentScan(self);
-  if (!feedbackOk) {
-    if (hal_elapsed_u32(hal_millis(), self->feedback.commLostSince,
-                        VP37_ADJ_COMM_CUTOFF_MS)) {
+  if (!driveBeforeRead || !self->callbacks.driveAllowed()) {
+    VP37_stop(self);
+    VP37_recordDiagnostic(self, VP37_DIAG_DRIVE_FORBIDDEN, 0U, 0U);
+  } else if (!feedbackOk) {
+    if (VP37_commCutoffDue(self)) {
       VP37_stop(self);
       VP37_recordDiagnostic(self, VP37_DIAG_COMM_TIMEOUT, 0U, 0U);
     }
@@ -803,9 +876,6 @@ void VP37_process(VP37Pump *self) {
     VP37_recordDiagnostic(self, VP37_DIAG_INVALID_FEEDBACK,
                           self->feedback.lastStatus,
                           self->feedback.fresh ? 1U : 0U);
-  } else if (!self->callbacks.driveAllowed()) {
-    VP37_stop(self);
-    VP37_recordDiagnostic(self, VP37_DIAG_DRIVE_FORBIDDEN, 0U, 0U);
   } else {
     self->pidDtUs = self->pidStarted ? (nowUs - self->pidLastUs) : periodUs;
     self->pidLastUs = nowUs;
@@ -830,9 +900,6 @@ void VP37_process(VP37Pump *self) {
  * is a source-independent position demand for the N146/G149-like inner loop.
  */
 static void VP37_positionCycle(VP37Pump *self) {
-  if (VP37_followFuelTemperature(self)) {
-    VP37_followLimits(self);
-  }
   if (!self->demand.targetValid) {
     return;
   }
@@ -855,36 +922,6 @@ static void VP37_positionCycle(VP37Pump *self) {
     return;
   }
   VP37_composeCommand(self, &cycle);
-}
-
-/**
- * @brief Carry the demand over to limits that have just moved.
- * @param self VP37 controller instance to update.
- * @note A percent demand keeps its place on the stroke, so its target is
- * mapped again from the stored percent. A counts demand keeps its counts,
- * clamped to the new range, and its percent follows. A normalized demand
- * keeps its share of the full stroke. None of these counts as a new
- * demand: the settle time and the tracking state stay as they are, so the
- * correction moves a standing target without disturbing the hold.
- */
-static void VP37_followLimits(VP37Pump *self) {
-  if (!self->demand.targetValid) {
-    return;
-  }
-  if (self->demand.normalizedDemand) {
-    self->demand.target =
-        VP37_normalizedTarget(self, self->demand.normalizedRequest);
-    self->demand.requestedPercent =
-        VP37_targetPercent(self, self->demand.target);
-  } else if (self->demand.countsDemand) {
-    self->demand.target = hal_constrain(
-        self->demand.target, self->feedback.adjustMin, VP37_demandTop(self));
-    self->demand.requestedPercent =
-        VP37_targetPercent(self, self->demand.target);
-  } else {
-    self->demand.target =
-        VP37_percentTarget(self, self->demand.requestedPercent);
-  }
 }
 
 /**
@@ -1038,29 +1075,19 @@ static void VP37_updateAuthority(VP37Pump *self, VP37Cycle *cycle) {
  * still matters: the multiplier can only reject changes already measured.
  */
 static void VP37_updateMultipliers(VP37Pump *self, VP37Cycle *cycle) {
-  self->supply.lastVolts = self->feedback.supplyVolts;
-  self->supply.localVolts = fiesta_adc_read_divided_volts(
-      JH_HW_NODE_VP37_PIN_SUPPLY_ADC,
-      (float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_HIGH_OHMS,
-      (float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_LOW_OHMS);
-  if (self->supply.lastVolts < VP37_MIN_COMPENSATION_VOLTAGE) {
-    self->supply.lastVolts = VP37_MIN_COMPENSATION_VOLTAGE;
-  }
+  self->supply.localVolts = VP37_readLocalSupplyVolts();
   self->thermal.lastFuelTemp = self->feedback.fuelTempC;
+  VP37_updateVoltageCorrection(self, cycle->dt);
+  VP37_updateTemperatureCorrection(self, cycle->dt);
   if (self->pid.septemberReference) {
-    // The historical law used the Adjustometer rail directly, with no R/C loop.
-    self->supply.inputVolts = self->supply.lastVolts;
-    self->supply.heldVolts = self->supply.lastVolts;
-    self->supply.correction = VP37_NOMINAL_VOLTAGE / self->supply.lastVolts;
-    self->supply.cycleUsed = false;
-    VP37_updateTemperatureCorrection(self, cycle->dt);
+    // The historical law had no R/C loop: the fuel temperature alone sets the
+    // thermal multiplier. Its supply now comes from the ECU reading as well;
+    // the Adjustometer reading only reports.
     self->thermal.scale = self->thermal.temperatureCorrection;
     self->thermal.driveCompensationUsed = false;
     cycle->outputScale = self->supply.correction * self->thermal.scale;
     return;
   }
-  VP37_updateVoltageCorrection(self, cycle->dt);
-  VP37_updateTemperatureCorrection(self, cycle->dt);
   VP37_updateDriveCorrection(self, cycle->dt);
   const bool targetSettled =
       cycle->stationaryTarget && (self->demand.desired == self->demand.target);
@@ -1088,6 +1115,7 @@ static void VP37_updateMultipliers(VP37Pump *self, VP37Cycle *cycle) {
 static bool VP37_releaseAtRest(VP37Pump *self) {
   self->demand.atRest = VP37_demandAtRest(self);
   if (self->demand.atRest) {
+    VP37_commitReleaseTrim(self);
     VP37_resetCurrentControl(self);
     VP37_updateDerivativeGain(self, false);
     hal_pid_controller_reset(self->pid.controller);
@@ -1225,6 +1253,10 @@ static void VP37_composeCommand(VP37Pump *self, const VP37Cycle *cycle) {
       hal_constrain(self->output.finalPWM, VP37_PWM_MIN, VP37_PWM_MAX);
   self->pid.softFloorActive =
       self->pid.softFloorActive && self->pid.terms.saturated_low;
+  VP37_noteReleaseTrimHold(self, cycle->stationaryTarget,
+                           cycle->stationaryTarget &&
+                               (self->demand.desired == self->demand.target),
+                           cycle->dt);
 
   // A held thermal multiplier drives above the resistance estimate on
   // purpose; the current loop keeps that excess instead of taking it back.

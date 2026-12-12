@@ -117,6 +117,8 @@ static void test_manual_command_applies_without_printing_on_control_role(void) {
   pump->feedback.calibrationDone = true;
   pump->feedback.adjustMin = 100;
   pump->feedback.adjustMax = 9100;
+  pump->feedback.calibratedMin = pump->feedback.adjustMin;
+  pump->feedback.calibratedMax = pump->feedback.adjustMax;
   pump->demand.physicalLimitPercent = 100.0f;
   testsWorkersManualHoldSet(4321U);
   deb("reply-test sentinel");
@@ -150,7 +152,7 @@ test_parameter_and_rejected_commands_never_print_on_control_role(void) {
   }
 }
 
-static void test_calclear_needs_a_still_engine_not_a_stopped_pump(void) {
+static void test_calclear_keeps_the_reference_while_the_engine_turns(void) {
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_eeprom_init(HAL_EEPROM_FLASH, 8192U, 0U));
   TEST_ASSERT_EQUAL_INT(HAL_OK, hal_kv_init_ex(0U, 8192U));
   VP37CalibrationReference record = {
@@ -162,17 +164,12 @@ static void test_calclear_needs_a_still_engine_not_a_stopped_pump(void) {
   fiesta_test_set_micros(1000000U);
   TEST_ASSERT_EQUAL_INT(HAL_OK, RPM_create());
 
-  // The Hall input has not been quiet for the interlock's 500 ms yet.
+  // A busy clear keeps both the running axis and the reference in flash.
   pump->vp37Initialized = true;
   VP37_publish(pump);
-  fiesta_test_set_micros(1499999U);
-  tickTestsHandleSerialLine("calclear");
-  testsPrintEvents();
-  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_loadCalibrationFromKv(&record));
-  TEST_ASSERT_NOT_NULL(strstr(fiesta_test_debug_last_line(), "HAL_EPERM"));
-
-  // A running pump keeps its axis; only the stored record goes.
-  fiesta_test_set_micros(1500000U);
+  fiesta_test_set_micros(1000100U);
+  RPM_interrupt(getRPMInstance());
+  TEST_ASSERT_TRUE(RPM_isEngineTurning());
   // The framed serial dispatch mutes debug until it returns to the console.
   hal_debug_set_muted(true);
   tickTestsHandleSerialLine("calclear");
@@ -180,9 +177,9 @@ static void test_calclear_needs_a_still_engine_not_a_stopped_pump(void) {
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_loadCalibrationFromKv(&record));
   hal_debug_set_muted(false);
   testsPrintEvents();
-  TEST_ASSERT_EQUAL_INT(HAL_ENOENT, VP37_loadCalibrationFromKv(&record));
+  TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_loadCalibrationFromKv(&record));
   TEST_ASSERT_NOT_NULL(
-      strstr(fiesta_test_debug_last_line(), "VP37 calclear: HAL_OK"));
+      strstr(fiesta_test_debug_last_line(), "VP37 calclear: HAL_EBUSY"));
   TEST_ASSERT_TRUE(pump->vp37Initialized);
 }
 
@@ -251,7 +248,7 @@ int main(void) {
   RUN_TEST(test_watch_reply_waits_for_session_and_captures_the_limit);
   RUN_TEST(test_manual_command_applies_without_printing_on_control_role);
   RUN_TEST(test_parameter_and_rejected_commands_never_print_on_control_role);
-  RUN_TEST(test_calclear_needs_a_still_engine_not_a_stopped_pump);
+  RUN_TEST(test_calclear_keeps_the_reference_while_the_engine_turns);
   RUN_TEST(test_commands_wait_for_nothing_while_core_0_calibrates);
   return UNITY_END();
 }

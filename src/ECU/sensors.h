@@ -133,15 +133,39 @@ bool pcf8574_init(void);
  * @brief Write one output bit on the PCF8574 expander.
  * @param pin Expander pin index to write.
  * @param value True to set the bit, false to clear it.
+ * @note The bit changes in the commanded byte at once and the whole byte is
+ * sent. When the expander does not take it, pcf8574_retry() sends it again.
  */
 void pcf8574_write(unsigned char pin, bool value);
 
 /**
- * @brief Read one bit from the PCF8574 expander.
+ * @brief Read one pin level from the PCF8574 expander and tell whether the
+ * read worked.
+ * @param pin Expander pin index to read, 0..7.
+ * @param level Receives the level of the pin, true for high; left unchanged
+ * when the call fails. Must not be NULL.
+ * @return HAL_OK, HAL_EINVAL for a pin above 7 or a NULL @p level, or the bus
+ * error; a bus error also sets DTC_PCF8574_COMM_FAIL.
+ * @note The read leaves the commanded byte as it is.
+ */
+hal_status_t pcf8574_readLevel(unsigned char pin, bool *level);
+
+/**
+ * @brief Read one pin level from the PCF8574 expander.
  * @param pin Expander pin index to read.
- * @return Current logic state of the selected pin.
+ * @return Level of the selected pin; false when the read fails.
+ * @note The read leaves the commanded byte as it is. Use pcf8574_readLevel()
+ * where a failed read must not look like a low pin.
  */
 bool pcf8574_read(unsigned char pin);
+
+/**
+ * @brief Send the commanded byte again if the expander did not take the last
+ * one.
+ * @note readMediumValues() calls it on every tick. A failed retry keeps
+ * DTC_PCF8574_COMM_FAIL active, a delivered one clears it.
+ */
+void pcf8574_retry(void);
 
 /**
  * @brief Write a logical output value to one PWM-controlled channel.
@@ -165,8 +189,24 @@ bool pwmWrite(unsigned char pin, int32_t val);
 /** @brief Whether pwm_init() created a channel for @p pin. */
 bool pwmChannelReady(unsigned char pin);
 
+#ifdef UNIT_TEST
+/** @brief Release every channel of pwm_init(), as a failed creation leaves
+ * them. */
+void pwmReleaseForTest(void);
+#endif
+
+/** Time constant of the supply voltage published in F_VOLTS [s]. The rail
+ * carries the ripple of switched loads, and its readers compare it with fixed
+ * thresholds (supplyAllowsHeating()). */
+#ifndef SENSORS_SUPPLY_FILTER_S
+#define SENSORS_SUPPLY_FILTER_S 0.5f
+#endif
+
 /**
  * @brief Refresh medium-rate sensor values.
+ * @note Every call reads the supply on GP28 into F_VOLTS through a filter of
+ * SENSORS_SUPPLY_FILTER_S; the temperatures and the fuel level take one
+ * call each in turn.
  */
 void readMediumValues(void);
 
@@ -300,6 +340,14 @@ hal_status_t i2cReadRegisters(uint8_t address, uint8_t reg, uint8_t *data,
  * @return Supply voltage in volts, or 0 when the conversion fails.
  */
 float getSystemSupplyVoltage(void);
+
+/**
+ * @brief Decide whether F_VOLTS lets a heating load run.
+ * @param running True while the load is on: it keeps running down to
+ * HEATING_VOLTS_OFF, while a load that is off starts from HEATING_VOLTS_ON.
+ * @return True when the load may start or stay on.
+ */
+bool supplyAllowsHeating(bool running);
 
 #ifdef __cplusplus
 }

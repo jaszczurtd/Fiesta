@@ -48,9 +48,9 @@ void VP37_showDebug(const VP37Pump *self, const VP37Snapshot *snapshot) {
     const bool measured = source == VP37_CAL_SOURCE_MEASURED;
     // Older registry importers expect "max:... V:..." in CFG-only records.
     // Put the source next to derived limits to exclude them from that fallback.
-    deb("VP37 CFG rev:267 kp:%.4f ki:%.4f kd:%.5f topkd:%.5f dkeff:%.5f "
+    deb("VP37 CFG rev:278 kp:%.4f ki:%.4f kd:%.5f topkd:%.5f dkeff:%.5f "
         "tf:%.4f tu:%.1f "
-        "min:%d max:%d%s V:%.1f Vl:%.2f Ve:%.2f Vc:%.3f vg:%.4f vf:%.3f "
+        "min:%d max:%d%s V:%.1f Vl:%.2f Ve:%.2f Vc:%.3f vf:%.3f "
         "vcor:%.4f t:%.1fC imax:%.1f tw:%.2f "
         "tcf:%.4f mode:position test:%s cyclic_ms:%lu slew:%.1f "
         "upper_slew:%.1f "
@@ -69,16 +69,16 @@ void VP37_showDebug(const VP37Pump *self, const VP37Snapshot *snapshot) {
         "slowd:%u sd:%.3f beta:%.3f rkp:%.5f ierr:%.3f dramp:%u udb:%u "
         "rbrake:%u ileak:%u ibias:%.3f iphase:%u ipart:%.3f istart:%ld "
         "itau:%.3f ishare:%.3f ianchor:%.3f ihvalid:%u ihtar:%ld ihbias:%.3f "
-        "ireuse:%u calmin:%ld calmax:%ld calft:%.1f calftok:%u ftlim:%u "
-        "mincor:%d maxcor:%d ftf:%.2f refrest:%ld reftop:%ld refft10:%d%s",
+        "ireuse:%u calmin:%ld calmax:%ld calft:%.1f calftok:%u "
+        "smin:%ld smax:%ld refrest:%ld reftop:%ld refft10:%d%s",
         view->pid.kp, view->pid.ki, view->pid.kd, view->pid.topKd,
         view->pid.effectiveKd, view->pid.tf, view->pidTimeUpdate,
         view->feedback.adjustMin, view->feedback.adjustMax,
-        measured ? "" : sourceField, view->supply.lastVolts,
+        measured ? "" : sourceField, view->feedback.supplyVolts,
         view->supply.localVolts, view->supply.inputVolts,
-        view->supply.heldVolts, view->supply.localScale, VP37_VOLTAGE_FILTER_S,
-        view->supply.correction, view->thermal.lastFuelTemp,
-        view->pid.integralLimit, view->thermal.temperatureCompensationWeight,
+        view->supply.heldVolts, VP37_VOLTAGE_FILTER_S, view->supply.correction,
+        view->thermal.lastFuelTemp, view->pid.integralLimit,
+        view->thermal.temperatureCompensationWeight,
         view->thermal.temperatureCorrection, testName,
         (unsigned long)cycleDelayMs, VP37_DESIRED_SLEW_PERCENT_PER_SECOND,
         VP37_DESIRED_UPPER_SLEW_PERCENT_PER_SECOND,
@@ -147,10 +147,8 @@ void VP37_showDebug(const VP37Pump *self, const VP37Snapshot *snapshot) {
         (long)view->feedback.calibratedMin, (long)view->feedback.calibratedMax,
         (double)view->feedback.calibrationFtDeciC * 0.1,
         view->feedback.calibrationFtValid ? 1U : 0U,
-        (unsigned)VP37_LIMIT_FT_CORRECTION_ENABLED,
-        (int)view->feedback.limitCorrectionMin,
-        (int)view->feedback.limitCorrectionMax,
-        (double)view->feedback.fuelTempFilteredC,
+        (long)VP37_sensorMin(&view->feedback),
+        (long)VP37_sensorMax(&view->feedback),
         (long)view->feedback.referenceRestHz,
         (long)view->feedback.referenceTopHz,
         (int)view->feedback.referenceFtDeciC, measured ? sourceField : "");
@@ -274,14 +272,16 @@ static VP37TraceSample VP37_controlSample(const VP37Telemetry *view) {
       .low = view->pid.negativeLimit,
       .motionFF = view->feedforward.motion,
       .high = view->pid.upperLimit,
-      .volts = view->supply.lastVolts,
+      .volts = view->feedback.supplyVolts,
       .localVolts = view->supply.localVolts,
       .compensationInputVolts = view->supply.inputVolts,
       .compensationVolts = view->supply.heldVolts,
       .voltageCorrection = view->supply.correction,
       .cycleVoltageUsed = view->supply.cycleUsed,
       .voltageOverRange = view->supply.overRange,
-      .mapTrim = view->feedforward.mapTrimApplied,
+      // Only one of the two trims applies at a time.
+      .mapTrim = view->feedforward.mapTrimApplied +
+                 view->feedforward.releaseTrimApplied,
       .thermalScale = view->thermal.scale,
       .integralHold = view->pid.integralHold,
       .upperHolding = view->pid.upperHoldingActive,
@@ -680,10 +680,11 @@ void VP37_calibrationTraceMeasure(const VP37Pump *self, bool minSettled,
         &s_trace.storage.calibration[s_trace.calibrationWrite].result;
     result->sweepFinishedUs = hal_micros();
     result->sweepSamples = s_trace.count;
-    result->minimum =
-        result->probe ? self->feedback.adjustMin : self->feedback.calibratedMin;
-    result->maximum =
-        result->probe ? self->feedback.adjustMax : self->feedback.calibratedMax;
+    // Calibration results stay on the sensor scale they were measured on.
+    result->minimum = result->probe ? VP37_sensorMin(&self->feedback)
+                                    : self->feedback.calibratedMin;
+    result->maximum = result->probe ? VP37_sensorMax(&self->feedback)
+                                    : self->feedback.calibratedMax;
     result->fuelTempDeciC = self->feedback.calibrationFtDeciC;
     result->fuelTempValid = self->feedback.calibrationFtValid;
     result->minSettled = minSettled;
@@ -705,7 +706,9 @@ void VP37_calibrationTraceEnd(const VP37Pump *self, bool restSettled,
     result->axisSource = feedback->calibrationSource;
     if (result->axisSource != VP37_CAL_SOURCE_NONE) {
       result->axisMin = feedback->calibratedMin;
-      result->axisMiddle = feedback->adjustMiddle;
+      result->axisMiddle =
+          feedback->calibratedMin +
+          ((feedback->calibratedMax - feedback->calibratedMin) / 2);
       result->axisMax = feedback->calibratedMax;
       result->referenceRestHz = feedback->referenceRestHz;
       result->referenceTopHz = feedback->referenceTopHz;

@@ -219,28 +219,36 @@ opisują blokady, testy dostępne tylko w konsoli i świeżość statusu.
 
 ## Kasowanie i powtarzanie kalibracji VP37
 
-Strona ECU ma też podkartę **Kalibracja VP37**. Pokazuje, czy pompa pracuje
-ze skalibrowanym skokiem, wynik ostatniej próby przy starcie, skąd pochodzi
+Strona ECU ma też podkartę **Kalibracja VP37**. Pokazuje, czy nastawnik jest gotowy
+do pracy ze skalibrowanym skokiem, wynik ostatniej próby przy starcie, skąd pochodzi
 używany skok, jego MIN, MID i MAX oraz to, czy flash przechowuje referencję
 na następny start. Położenia to częstotliwości Adjustometera poniżej jego
 baseline, w Hz. Panel odświeża się co sekundę, gdy jest widoczny. Firmware
 bez tych poleceń pokazuje w tym miejscu komunikat.
 
-Kalibracją sterują dwa przyciski. Każdy najpierw prosi o potwierdzenie,
-a oba wymagają zatrzymanego silnika:
+Oba przyciski proszą o potwierdzenie.
 
-- **Kasuj zapisane min/mid/max** usuwa zapisaną referencję. Pompa dalej
-  pracuje ze swoim skokiem, a następny start zmierzy nowy.
-- **Wymuś kalibrację** zatrzymuje pompę i od razu uruchamia pełną kalibrację.
-  ECU zapisuje nową referencję, gdy tylko dwa przejazdy się zgadzają. Gdy
-  przebieg podda się wcześniej, stara referencja zostaje we flashu; tak czy
-  inaczej napęd nastawnika pozostaje wyłączony do następnej wymuszonej
-  kalibracji albo startu.
+- **Kasuj zapisane min/mid/max** usuwa referencję z flasha. Pompa zachowuje
+  bieżący skok do następnego startu, podczas którego zmierzy nowy. Najpierw
+  zgaś silnik i zwolnij pedał. Przy nieruchomym wale i nieaktywnym napędzie
+  ECU może na czas zapisu flash zamknąć zawór stop. Obroty wału, aktywny
+  napęd, kalibracja lub test funkcjonalny blokują kasowanie.
+- **Wymuś kalibrację** zamyka zawór stop, żeby zgasić pracujący silnik przed
+  pierwszym przejazdem. Zawór pozostaje zamknięty przez wszystkie przejazdy,
+  nawet jeśli wał nadal obraca się siłą rozpędu. Jeśli obroty utrzymują się
+  do końca próby, ECU pozostawia zawór zamknięty i zeruje PWM nastawnika.
+  Kolejny pomiar wykona po 500 ms bez zbocza z czujnika Halla. Po udanej
+  wymuszonej kalibracji ponownie otwiera zawór przy nieruchomym wale.
+  Zwykła kalibracja startowa dopuszcza pracę rozrusznika. Po wyczerpaniu
+  prób napęd pozostaje wyłączony do następnej wymuszonej kalibracji albo
+  startu.
 
 W trakcie przejazdów ECU nie odpowiada, więc okno może na chwilę przystanąć,
 gdy odpytanie trafi na przejazd. Panel pokazuje wtedy, że czeka, a wynik
 wyświetla, gdy ECU znów odpowie. ECU odrzuca wymuszoną kalibrację, gdy inna
 już trwa albo czeka na powtórzenie, oraz w czasie testu funkcjonalnego.
+Przy długim wybiegu może upłynąć 90 s oczekiwania konfiguratora. Odśwież
+stan, aby sprawdzić, czy ECU zakończyło powtórkę.
 
 ```bash
 ./build/serial-configurator-cli vp37-cal-status --module ECU

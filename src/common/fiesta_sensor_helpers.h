@@ -115,6 +115,41 @@ static inline float fiesta_adc_read_divided_volts(uint8_t pin,
 }
 
 /**
+ * @brief Convert an averaged Fiesta NTC reading with the historical endpoint
+ * clamping.
+ * @param average Averaged ADC code, as fiesta_adc_read_average_ex() gives it.
+ * @param out_celsius Non-NULL destination, unchanged on error.
+ * @return HAL_OK, HAL_EINVAL, or the conversion error.
+ */
+static inline hal_status_t
+fiesta_ntc_temperature_from_average_ex(float average, float nominal_resistance,
+                                       float series_resistance,
+                                       float *out_celsius) {
+  if (out_celsius == NULL) {
+    return HAL_EINVAL;
+  }
+
+  float clamped = average;
+  const float full_scale =
+      (float)((UINT32_C(1) << HAL_ADC_UTIL_DEFAULT_BITS) - 1u);
+  if (clamped >= full_scale) {
+    clamped = full_scale - 1.0f;
+  }
+  if (clamped <= 0.0f) {
+    clamped = 1.0f;
+  }
+
+  const hal_ntc_beta_config_t config = {
+      nominal_resistance,
+      series_resistance,
+      HAL_NTC_DEFAULT_BETA,
+      HAL_NTC_DEFAULT_NOMINAL_C,
+  };
+  return hal_ntc_temperature_from_adc_ex(clamped, full_scale, &config,
+                                         out_celsius);
+}
+
+/**
  * @brief Read a Fiesta NTC input with the historical endpoint clamping and an
  * explicit spacing between samples.
  */
@@ -126,29 +161,13 @@ static inline hal_status_t fiesta_ntc_read_temperature_spaced_ex(
   }
 
   float average = 0.0f;
-  hal_status_t status =
+  const hal_status_t status =
       fiesta_adc_read_average_spaced_ex(pin, sample_delay_us, &average);
   if (status != HAL_OK) {
     return status;
   }
-
-  const float full_scale =
-      (float)((UINT32_C(1) << HAL_ADC_UTIL_DEFAULT_BITS) - 1u);
-  if (average >= full_scale) {
-    average = full_scale - 1.0f;
-  }
-  if (average <= 0.0f) {
-    average = 1.0f;
-  }
-
-  const hal_ntc_beta_config_t config = {
-      nominal_resistance,
-      series_resistance,
-      HAL_NTC_DEFAULT_BETA,
-      HAL_NTC_DEFAULT_NOMINAL_C,
-  };
-  return hal_ntc_temperature_from_adc_ex(average, full_scale, &config,
-                                         out_celsius);
+  return fiesta_ntc_temperature_from_average_ex(average, nominal_resistance,
+                                                series_resistance, out_celsius);
 }
 
 /**

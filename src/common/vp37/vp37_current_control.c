@@ -4,11 +4,10 @@
 #include <math.h>
 #include <string.h>
 
-static float VP37_currentCountsPerAmp(float voltageScale) {
-  // R is learned from the raw divider, while output uses its calibrated
-  // voltage. Keep that reference convention when translating the map to amps.
-  return ((float)VP37_PWM_RESOLUTION * VP37_DRIVE_REFERENCE_OHMS *
-          voltageScale) /
+static float VP37_currentCountsPerAmp(void) {
+  // The command and the drive resistance both use the ECU divider reading,
+  // so the map translates to amps at the nominal supply alone.
+  return ((float)VP37_PWM_RESOLUTION * VP37_DRIVE_REFERENCE_OHMS) /
          VP37_NOMINAL_VOLTAGE;
 }
 
@@ -70,15 +69,11 @@ void VP37_resetCurrentControl(VP37Pump *self) {
 void VP37_recordCurrentCommand(VP37Pump *self, float nominalPWM,
                                int32_t deliveredPWM, uint32_t writtenUs) {
   VP37CurrentControl *control = &self->currentControl;
-  const float scale = self->supply.localScale;
-  if (isfinite(nominalPWM) && (nominalPWM > 0.0f) && isfinite(scale) &&
-      (scale >= VP37_LOCAL_VOLTAGE_SCALE_MIN) &&
-      (scale <= VP37_LOCAL_VOLTAGE_SCALE_MAX)) {
+  if (isfinite(nominalPWM) && (nominalPWM > 0.0f)) {
     VP37_trackDriveCommand(self, deliveredPWM, writtenUs);
     VP37CurrentCommand *entry = &control->history[control->next];
     entry->writtenUs = writtenUs;
     entry->nominalPwm = nominalPWM;
-    entry->voltageScale = scale;
     entry->pwm = deliveredPWM;
     entry->driveSettled = control->driveSettled;
     control->matchCached = false;
@@ -86,7 +81,7 @@ void VP37_recordCurrentCommand(VP37Pump *self, float nominalPWM,
     if (control->count < COUNTOF(control->history)) {
       control->count++;
     }
-    control->targetAmps = nominalPWM / VP37_currentCountsPerAmp(scale);
+    control->targetAmps = nominalPWM / VP37_currentCountsPerAmp();
   } else {
     VP37_resetCurrentControl(self);
   }
@@ -142,7 +137,6 @@ VP37_findCurrentCommand(const VP37CurrentControl *control,
         // Every possible wrap owner must have the same current reference
         // and hold qualification. Measured latch duty selects its PWM.
         if ((entry->nominalPwm != known->nominalPwm) ||
-            (entry->voltageScale != known->voltageScale) ||
             (entry->driveSettled != known->driveSettled)) {
           matched = NULL;
           break;
@@ -212,8 +206,7 @@ void VP37_updateCurrentControl(VP37Pump *self, float dt) {
       control->requestedPwm = 0.0f;
     } else if (!control->seen ||
                (sample->cycleStartUs != control->lastCycleUs)) {
-      const float countsPerAmp =
-          VP37_currentCountsPerAmp(command->voltageScale);
+      const float countsPerAmp = VP37_currentCountsPerAmp();
       control->sampleTargetAmps = command->nominalPwm / countsPerAmp;
       control->measuredAmps = sample->meanAmps;
       control->errorAmps = control->sampleTargetAmps - control->measuredAmps;

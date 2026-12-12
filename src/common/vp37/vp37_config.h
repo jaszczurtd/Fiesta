@@ -5,6 +5,15 @@
  * @file vp37_config.h
  * @brief Compile-time constants of the VP37 module: build switches, control
  * gains and limits, compensation, slew and calibration parameters.
+ *
+ * Units of position. The control settings work in stroke units
+ * (VP37_STROKE_UNITS, 0 at rest and 8192 at the calibrated top), even where
+ * a name still ends in _HZ and a bench note quotes Hz: the oscillator
+ * Adjustometer they were tuned on spanned about 8190 Hz, so its hertz and
+ * the stroke units agree to about 0.1 %. The calibration settings
+ * (VP37_CALIBRATION_*, VP37_REFERENCE_*) work on the sensor scale, the
+ * value the Adjustometer reports, because they describe the stroke before it
+ * exists.
  */
 
 #include <JaszczurHAL.h>
@@ -90,8 +99,8 @@ JB_STATIC_ASSERT((VP37_CONTROL_LATE_WINDOW_STEPS >= 10U) &&
 // PID + Feedforward (FF) architecture:
 //   pwm = pwm_ff(desired) + pid_correction
 // PID output is now interpreted as PWM correction (units: PWM counts),
-// NOT as a position estimate. Gains are in PWM/Hz (Kp), PWM/(Hz*s) (Ki),
-// PWM*s/Hz (Kd). Position feedback remains in Adjustometer Hz.
+// NOT as a position estimate. Gains are in PWM per stroke unit (Kp), per
+// stroke unit and second (Ki) and PWM*s per stroke unit (Kd).
 #define VP37_PID_KP 0.05f
 #define VP37_PID_KI 0.2f
 // Moving targets fade the upper-target D addition toward the base PI response.
@@ -235,6 +244,18 @@ JB_STATIC_ASSERT((VP37_CONTROL_LATE_WINDOW_STEPS >= 10U) &&
 // learned values of opposite sign. Bench command K1 enables it for trials.
 #define VP37_MAP_TRIM_KNOTS 11U
 #define VP37_MAP_TRIM_LIMIT_PWM 40.0f
+// The release trim keeps that residual across rest without moving the map
+// under a running approach: a settled hold records its correction (trim plus
+// integral), and once the trim has moved into the integral the drive no longer
+// reads the knots, so the end of each hold moves the knots around it part of
+// the way towards it; a hold that kept its trim waits for the release at rest.
+// A friction share then averages over holds instead of flipping the sign of
+// the next approach. Each knot stays within the integral authority at its
+// position, so the trim never holds more than the integral could. On the PCB3
+// bench every step from rest relearned 60-85 PWM and rang 580-930 Hz RMS
+// against 120-300 Hz for steps that kept the integral (2026-12-08).
+#define VP37_RELEASE_TRIM_SETTLE_S 1.0f
+#define VP37_RELEASE_TRIM_LEARN_RATE 0.5f
 // Correction limits are calculated at the PWM reference temperature.
 // The 22 C curve below defines their original electrical authority.
 #define VP37_PID_CORR_LIMIT 220.0f
@@ -486,98 +507,53 @@ JB_STATIC_ASSERT((VP37_LATCH_LOCK_ERROR_DIVISOR >= 1) &&
 #define VP37_CALIBRATION_MIN_TRAVEL_HZ 6000
 
 /**
- * @brief Whether the calibrated limits follow the fuel temperature: 1 on,
- * 0 keeps the limits where the calibration put them.
+ * @brief Rise of the rest position with the pump temperature [0.01 sensor
+ * units per C].
  *
- * The Adjustometer frequency of both ends of the stroke falls as the fuel
- * warms, while the baseline it subtracts stays where its power-up put it. In
- * position units (Hz of displacement) both ends therefore rise with the fuel
- * temperature. Each control step sets the limits in effect from the slopes
- * below times the difference between the low-passed fuel temperature
- * (VP37_LIMIT_FT_FILTER_TAU_S) and the one at calibration, so a percent
- * demand keeps its place on the stroke. Host tests build the module with 0
- * as well.
+ * The coil-ratio Adjustometer keeps both ends of the stroke over temperature
+ * to within a fraction of a percent, so the limits stay where the calibration
+ * put them and a stored reference applies at any fuel temperature. What is
+ * left moves the rest position: bench, one pump, 2026-12-12, calibration
+ * sweeps at 25 and 84 C put it 34 units apart (top 24, stroke -0.12 %). The
+ * fuel temperature lags the pump body, so heating and cooling give different
+ * rest positions at one fuel temperature; over the whole heating, cooling and
+ * the sweeps at 25, 40 and 84 C the rest spanned 44 units for 60 C, which is
+ * the 0.74 units/C used here.
  */
-#ifndef VP37_LIMIT_FT_CORRECTION_ENABLED
-#define VP37_LIMIT_FT_CORRECTION_ENABLED 1
-#endif
-JB_STATIC_ASSERT((VP37_LIMIT_FT_CORRECTION_ENABLED == 0) ||
-                     (VP37_LIMIT_FT_CORRECTION_ENABLED == 1),
-                 "VP37_LIMIT_FT_CORRECTION_ENABLED is a 0/1 switch");
+#define VP37_REFERENCE_REST_DRIFT_CHZ_PER_C 74
 /**
- * @brief Rise of the bottom of the stroke with the fuel temperature
- * [0.1 Hz of position per C].
- *
- * Common within-session slope of the rest frequency over 182 of 208 archived
- * start calibrations (bench, one pump, fuel 20..33 C, analysis of
- * 2026-11-20): -16.06 Hz/C, residual sd 14.7 Hz. Position is the baseline
- * minus the frequency, hence the positive sign.
+ * @brief Spread of the rest position at one temperature [sensor units]:
+ * 20 within a day and 8 between two seatings of the sensor (bench,
+ * 2026-12-11).
  */
-#define VP37_LIMIT_FT_REST_SLOPE_DHZ_PER_C 161
+#define VP37_REFERENCE_REST_SPREAD_HZ 28
 /**
- * @brief Rise of the top of the stroke with the fuel temperature
- * [0.1 Hz of position per C].
+ * @brief Largest distance of the rest position at start from the stored
+ * reference [sensor units].
  *
- * Same analysis as the rest slope: the frequency at the calibration command
- * falls -8.82 Hz/C within one Adjustometer baseline, residual sd 11.2 Hz.
+ * A start further away leaves the pump stopped, so the band takes a
+ * reference stored at one end of the fuel-temperature range and a start at
+ * the other: the rest drift over the whole range, rounded up, plus the
+ * spread. The check still tells a pump at rest from a displaced actuator or a
+ * faulty sensor; the axis is anchored at the measured rest anyway.
  */
-#define VP37_LIMIT_FT_TOP_SLOPE_DHZ_PER_C 88
-/**
- * @brief Largest fuel-temperature difference from calibration the correction
- * follows [C]; beyond it the correction stays at its limit.
- *
- * The bench data covers about 13 C within one session; the correction does
- * not extrapolate much past what was measured.
- */
-#define VP37_LIMIT_FT_MAX_DELTA_C 15
-/**
- * @brief Time constant of the low-pass filter on the fuel temperature the
- * limits follow [s].
- *
- * The Adjustometer sends whole degrees, and near a degree boundary the
- * reading toggles: a bench log of 995 s (2026-11-20) changed it 71 times,
- * 70 of them straight back, 28/29 C for about 100 s while the fuel warmed by
- * one degree. Followed directly, every toggle would move the bottom by 16 Hz
- * and every percent target near it with it. Through a 60 s filter that series
- * moves the correction by at most 6.3 Hz in any 60 s window (p95 5.7 Hz), and
- * the 16 Hz of a real degree arrive over minutes, as fast as the fuel warms.
- */
-#define VP37_LIMIT_FT_FILTER_TAU_S 60
-/**
- * @brief Largest change of the applied correction of each limit in one
- * control step [Hz].
- *
- * A guard behind the filter, which normally moves the correction far slower:
- * whatever the filtered temperature does, the limits move at most 200 Hz/s at
- * the 5 ms period, far slower than any demand ramp.
- */
-#define VP37_LIMIT_FT_RATE_HZ_PER_STEP 1
-JB_STATIC_ASSERT((VP37_LIMIT_FT_REST_SLOPE_DHZ_PER_C >= 50) &&
-                     (VP37_LIMIT_FT_REST_SLOPE_DHZ_PER_C <= 400),
-                 "VP37_LIMIT_FT_REST_SLOPE_DHZ_PER_C stays a positive rest "
-                 "slope of 5..40 Hz/C");
-JB_STATIC_ASSERT((VP37_LIMIT_FT_TOP_SLOPE_DHZ_PER_C >= 20) &&
-                     (VP37_LIMIT_FT_TOP_SLOPE_DHZ_PER_C <= 300) &&
-                     (VP37_LIMIT_FT_TOP_SLOPE_DHZ_PER_C <=
-                      VP37_LIMIT_FT_REST_SLOPE_DHZ_PER_C),
-                 "VP37_LIMIT_FT_TOP_SLOPE_DHZ_PER_C stays positive and below "
-                 "the rest slope");
-JB_STATIC_ASSERT((VP37_LIMIT_FT_MAX_DELTA_C >= 1) &&
-                     (VP37_LIMIT_FT_MAX_DELTA_C <= 40),
-                 "VP37_LIMIT_FT_MAX_DELTA_C bounds the correction near the "
-                 "measured range");
-JB_STATIC_ASSERT((VP37_LIMIT_FT_FILTER_TAU_S >= 5) &&
-                     (VP37_LIMIT_FT_FILTER_TAU_S <= 600),
-                 "VP37_LIMIT_FT_FILTER_TAU_S averages degree toggles without "
-                 "lagging the fuel by more than minutes");
-JB_STATIC_ASSERT((VP37_LIMIT_FT_RATE_HZ_PER_STEP >= 1) &&
-                     (VP37_LIMIT_FT_RATE_HZ_PER_STEP <= 16),
-                 "VP37_LIMIT_FT_RATE_HZ_PER_STEP spreads a degree over steps");
-/* The largest correction must fit the int16_t fields that carry it. */
-JB_STATIC_ASSERT(((VP37_LIMIT_FT_REST_SLOPE_DHZ_PER_C *
-                   VP37_LIMIT_FT_MAX_DELTA_C) /
-                  10) < 32767,
-                 "the limit correction fits an int16_t");
+#define VP37_REFERENCE_REST_TOLERANCE_HZ                                       \
+  ((((VP37_REFERENCE_REST_DRIFT_CHZ_PER_C *                                    \
+      (ADJUSTOMETER_FUEL_TEMP_MAX_C - ADJUSTOMETER_FUEL_TEMP_MIN_C)) +         \
+     99) /                                                                     \
+    100) +                                                                     \
+   VP37_REFERENCE_REST_SPREAD_HZ)
+JB_STATIC_ASSERT((VP37_REFERENCE_REST_DRIFT_CHZ_PER_C >= 0) &&
+                     (VP37_REFERENCE_REST_DRIFT_CHZ_PER_C <= 200),
+                 "VP37_REFERENCE_REST_DRIFT_CHZ_PER_C stays within 0..2 "
+                 "units/C");
+/* The band stays a small share of the stroke the calibration requires. */
+JB_STATIC_ASSERT((VP37_REFERENCE_REST_TOLERANCE_HZ >
+                  VP37_CALIBRATION_STABLE_SPAN_HZ) &&
+                     ((VP37_REFERENCE_REST_TOLERANCE_HZ * 25) <
+                      VP37_CALIBRATION_MIN_TRAVEL_HZ),
+                 "VP37_REFERENCE_REST_TOLERANCE_HZ stays between the sweep "
+                 "agreement and 4 % of the minimum stroke");
 
 // Maximum wait for Adjustometer baseline calibration at startup [ms].
 // Must accommodate the oscillator warm-up period (ADJUSTOMETER_WARMUP_MS
@@ -610,8 +586,21 @@ JB_STATIC_ASSERT((VP37_PHYSICAL_LIMIT_PERCENT > VP37_PERCENT_MIN) &&
 #define VP37_TOP_ARRIVAL_DECEL_PERCENT_PER_S2 0.0f
 #define VP37_TOP_ARRIVAL_DECEL_MAX_PERCENT_PER_S2 20000.0f
 // Hold the last PWM briefly on a failed transfer, without integrating stale
-// data.
+// data. The time runs from the end of the last read that returned a frame,
+// and the step stops the drive as soon as the next step could decide past it.
 #define VP37_ADJ_COMM_CUTOFF_MS 20U
+// Upper bound of the HAL's bus recovery after a timed-out phase [us]: the
+// abort, the reset and a bus clear with nine stretched pulses, which hal_i2c.h
+// puts at about 1.3 ms at 400 kHz.
+#define VP37_ADJ_BUS_RECOVERY_US 1500U
+// Longest failed feedback transfer [us]: a write phase that ends just before
+// its timeout, a read phase that times out and the recovery after it.
+#define VP37_ADJ_TRANSFER_MAX_US                                               \
+  ((2U * HAL_RP_I2C_TIMEOUT_US) + VP37_ADJ_BUS_RECOVERY_US)
+// A pump without control still reads one Adjustometer frame this often [ms]
+// (VP37_monitorAdjustometer()). The Adjustometer reports a lost host after
+// 2 s without a transfer; the period equals the bench console C record.
+#define VP37_ADJ_MONITOR_PERIOD_MS 20U
 
 #define VP37_MIN_COMPENSATION_VOLTAGE 7.0f
 // The command follows the rail through one short filter and nothing else.
@@ -624,8 +613,8 @@ JB_STATIC_ASSERT((VP37_PHYSICAL_LIMIT_PERCENT > VP37_PERCENT_MIN) &&
 // only to the local snapshot fallback. Anything below 0.5 V used to be left
 // to the integrator for seconds.
 #define VP37_VOLTAGE_FILTER_S 0.05f
-// If both voltage sources fail, choose the highest expected supply so the
-// fallback cannot increase actuator drive [0.1 V]. A healthy alternator
+// Without an ECU supply reading the command takes the highest expected supply,
+// which cannot increase actuator drive [0.1 V]. A healthy alternator
 // charging a weak battery holds the rail above 15.1 V, up to 16.3 V; 17 V and
 // more never occurs without a fault (user, 2026-12-07).
 #define VP37_MAX_EXPECTED_SUPPLY_TV 163U
@@ -634,19 +623,21 @@ JB_STATIC_ASSERT((VP37_MAX_EXPECTED_SUPPLY_TV >= 163U) &&
                  "VP37_MAX_EXPECTED_SUPPLY_TV must be 16.3 V up to 17 V");
 #define VP37_MAX_EXPECTED_SUPPLY_VOLTAGE                                       \
   ((float)VP37_MAX_EXPECTED_SUPPLY_TV * 0.1f)
-// A reading the Adjustometer flags bad is wrong when the ECU reading, with the
-// learned scale, lies in normal operation (ADJ_VOLTAGE_MIN_TV up to
-// VP37_MAX_EXPECTED_SUPPLY_TV) and farther than this from it [0.1 V]. The
-// lower end stays above the ripple of a single ECU snapshot (about 0.25 V) and
-// the 0.1 V step of the reading; the upper end is half the Adjustometer's
-// range, so a reading just past either end of it still counts against a rail
-// in its middle. The ECU confirms the fault only after it lasts, which covers
-// the lag of the Adjustometer filter in a fast change.
+// A reading the Adjustometer flags bad is wrong when the ECU reading lies in
+// normal operation (ADJ_VOLTAGE_MIN_TV up to VP37_MAX_EXPECTED_SUPPLY_TV) and
+// farther than this from it [0.1 V]. The lower end covers the drop of the
+// diode in front of the Adjustometer board (about 0.3 V), the tolerance of the
+// module regulator that serves as its ADC reference (bench 2026-12-08: 0.4 V
+// high at 14.1 V), the ripple of a single ECU snapshot (about 0.25 V) and the
+// 0.1 V step of the reading. The upper end is half the Adjustometer's range,
+// so a reading just past either end of it still counts against a rail in its
+// middle. The ECU confirms the fault only after it lasts, which covers the lag
+// of the Adjustometer filter in a fast change.
 #define VP37_SUPPLY_COMPARE_MARGIN_TV 15U
-JB_STATIC_ASSERT((VP37_SUPPLY_COMPARE_MARGIN_TV >= 5U) &&
+JB_STATIC_ASSERT((VP37_SUPPLY_COMPARE_MARGIN_TV >= 10U) &&
                      (VP37_SUPPLY_COMPARE_MARGIN_TV <=
                       ((ADJ_VOLTAGE_MAX_TV - ADJ_VOLTAGE_MIN_TV) / 2U)),
-                 "VP37_SUPPLY_COMPARE_MARGIN_TV must be 0.5 V up to half the "
+                 "VP37_SUPPLY_COMPARE_MARGIN_TV must be 1 V up to half the "
                  "Adjustometer voltage range");
 
 // At a settled demand the climb floor includes negative learned integral trim.

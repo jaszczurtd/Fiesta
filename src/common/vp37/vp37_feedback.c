@@ -108,35 +108,44 @@ JB_STATIC_ASSERT(VP37_CALIBRATION_STABLE_SAMPLES <= 32U,
 static int32_t VP37_getMaxAdjustometerPWMVal(VP37Pump *self);
 static int32_t VP37_divideRounded(int32_t numerator, int32_t denominator);
 
-/* The temperature model comes from 22..34 C. At other temperatures qualify
- * the retained width at approximately the same temperature without
- * extrapolation. */
-#define VP37_REFERENCE_MODEL_MIN_FT_DECI_C 220
-#define VP37_REFERENCE_MODEL_MAX_FT_DECI_C 340
-#define VP37_REFERENCE_SAME_FT_TOLERANCE 10
 #define VP37_REFERENCE_MAX_HZ 1000000
-#define VP37_CALIBRATION_PERMISSION_TIMEOUT_MS 1500U
+
+int32_t VP37_strokePosition(const VP37Feedback *feedback, int32_t sensor) {
+  const int32_t bottom = VP37_sensorMin(feedback);
+  const int64_t width = (int64_t)VP37_sensorMax(feedback) - (int64_t)bottom;
+  const int64_t span =
+      (int64_t)feedback->adjustMax - (int64_t)feedback->adjustMin;
+  if ((width <= 0) || (span <= 0)) {
+    return feedback->adjustMin;
+  }
+  const int64_t scaled = ((int64_t)sensor - (int64_t)bottom) * span;
+  const int64_t half = width / 2;
+  const int64_t offset =
+      (scaled >= 0) ? ((scaled + half) / width) : -((half - scaled) / width);
+  return (int32_t)((int64_t)feedback->adjustMin + offset);
+}
 
 static void VP37_installCalibration(VP37Feedback *feedback, int32_t min,
                                     int32_t max, int16_t ft, bool ftValid) {
   feedback->calibratedMin = min;
   feedback->calibratedMax = max;
-  feedback->adjustMin = min;
-  feedback->adjustMax = max;
-  feedback->adjustMiddle = min + ((max - min) / 2);
   feedback->calibrationFtValid = ftValid;
   feedback->calibrationFtDeciC = ft;
-  feedback->fuelTempFilteredC = (float)ft * 0.1f;
-  feedback->limitCorrectionMin = 0;
-  feedback->limitCorrectionMax = 0;
   feedback->calibrationDone = (max - min) >= VP37_CALIBRATION_MIN_TRAVEL_HZ;
+  // The stroke axis exists only with a usable calibration.
+  feedback->adjustMin = 0;
+  feedback->adjustMax = feedback->calibrationDone ? VP37_STROKE_UNITS : 0;
+  feedback->position = VP37_strokePosition(feedback, feedback->sensorPosition);
 }
 
-/* A guarded calibration continues only while its interlock and the drive
- * permit it. A refusal interrupts the attempt instead of failing its axis. */
+/* A guarded calibration continues only while the board permits it. A refusal
+ * interrupts the attempt instead of failing its axis. */
 static bool VP37_calibrationPermitted(VP37Pump *self,
                                       const VP37CalibrationStorage *storage) {
-  const bool permitted = storage->allowed() && self->callbacks.driveAllowed();
+  if (self->feedback.calibrationInterrupted) {
+    return false;
+  }
+  const bool permitted = storage->calibrationPermitted();
   if (!permitted) {
     self->feedback.calibrationInterrupted = true;
   }
@@ -158,11 +167,21 @@ bool VP37_updateAdjustometerPosition(VP37Pump *self) {
     // A lost signal or a pending baseline leaves no position to read; the
     // step stops on that status, so the last position stays for telemetry.
     if (VP37_readingHasPosition(&reading)) {
-      self->feedback.position = VP37_readingPosition(&reading);
+      self->feedback.sensorPosition = VP37_readingPosition(&reading);
+      self->feedback.position =
+          VP37_strokePosition(&self->feedback, self->feedback.sensorPosition);
       self->feedback.positionValid = true;
     }
     self->feedback.commLostSince = 0;
     self->feedback.commFailed = false;
+    self->feedback.acceptedUs = hal_micros();
+    self->feedback.acceptedValid = true;
+    const bool fuelTempBroken =
+        (reading.status & ADJ_STATUS_FUEL_TEMP_BROKEN) != 0U;
+    if (fuelTempBroken && !self->feedback.fuelTempFaultRun) {
+      self->feedback.fuelTempFaultSinceMs = hal_millis();
+    }
+    self->feedback.fuelTempFaultRun = fuelTempBroken;
     self->feedback.lastStatus = reading.status;
     self->feedback.fresh = reading.feedbackFresh;
     self->feedback.rawHz = reading.rawHz;
@@ -188,7 +207,8 @@ bool VP37_updateAdjustometerPosition(VP37Pump *self) {
  * @brief Run the VP37 calibration sweep and capture Adjustometer limits.
  * @return True when both end positions settle and form a valid range.
  * @note This calibrates the project-local N146/G149-like quantity-feedback
- * range, not an OEM mg/stroke model.
+ * range, not an OEM mg/stroke model. The sweep leaves the stop valve alone;
+ * VP37_initWithCalibration() decides about it.
  */
 static bool VP37_calibrationSweep(VP37Pump *self,
                                   const VP37CalibrationStorage *storage,
@@ -214,28 +234,15 @@ static bool VP37_calibrationSweep(VP37Pump *self,
   if (minSettled &&
       ((storage == NULL) || VP37_calibrationPermitted(self, storage))) {
     const uint16_t pwm = (uint16_t)VP37_getMaxAdjustometerPWMVal(self);
-    if (storage != NULL) {
-      self->callbacks.setDriveEnabled(true);
-    }
-    const bool driveReady = (storage == NULL) || self->callbacks.driveEnabled();
-    if (!driveReady) {
-      self->feedback.calibrationInterrupted = true;
-    }
-    if (driveReady &&
-        ((storage == NULL) || VP37_calibrationPermitted(self, storage))) {
-      maxWindow.baselineHz = minWindow.baselineHz;
-      self->callbacks.writeQuantityPwm(pwm);
-      maxSettled = VP37_waitForCalibrationSettle(
-          self, &maxWindow, VP37_CAL_PHASE_MAX, pwm, storage);
-    }
+    maxWindow.baselineHz = minWindow.baselineHz;
+    self->callbacks.writeQuantityPwm(pwm);
+    maxSettled = VP37_waitForCalibrationSettle(
+        self, &maxWindow, VP37_CAL_PHASE_MAX, pwm, storage);
     if (maxSettled) {
       feedback->calibratedMax = maxWindow.position;
     }
   }
   self->callbacks.writeQuantityPwm(0);
-  if (storage != NULL) {
-    self->callbacks.setDriveEnabled(false);
-  }
   feedback->adjustMin = feedback->calibratedMin;
   feedback->adjustMax = feedback->calibratedMax;
 
@@ -279,45 +286,21 @@ static bool VP37_referenceFtValid(int16_t ft) {
 }
 
 static bool VP37_referenceValid(const VP37CalibrationReference *reference) {
-  return VP37_referenceFtValid(reference->fuelTempDeciC) &&
-         (reference->restHz <= VP37_REFERENCE_MAX_HZ) &&
-         (reference->topHz > 0) && (reference->restHz > reference->topHz) &&
-         ((reference->restHz - reference->topHz) >=
-          VP37_CALIBRATION_MIN_TRAVEL_HZ);
+  bool valid = (reference->restHz <= VP37_REFERENCE_MAX_HZ) &&
+               (reference->topHz > 0) &&
+               (reference->restHz > reference->topHz) &&
+               ((reference->restHz - reference->topHz) >=
+                VP37_CALIBRATION_MIN_TRAVEL_HZ);
+  return valid;
 }
 
-static int32_t VP37_referenceChange(int32_t slope, int16_t from, int16_t to) {
-  return VP37_divideRounded(slope * ((int32_t)to - (int32_t)from), 100);
-}
-
-static bool VP37_temperatureModelCovers(int16_t ft) {
-  return (ft >= VP37_REFERENCE_MODEL_MIN_FT_DECI_C) &&
-         (ft <= VP37_REFERENCE_MODEL_MAX_FT_DECI_C);
-}
-
-static bool
-VP37_referenceAtTemperature(const VP37CalibrationReference *reference,
-                            int16_t ft, VP37CalibrationReference *current) {
-  const int16_t referenceFt = reference->fuelTempDeciC;
-  const int32_t delta = (int32_t)ft - (int32_t)referenceFt;
-  *current = *reference;
-  current->fuelTempDeciC = ft;
-  if (VP37_temperatureModelCovers(referenceFt) &&
-      VP37_temperatureModelCovers(ft)) {
-    current->restHz -= VP37_referenceChange(VP37_LIMIT_FT_REST_SLOPE_DHZ_PER_C,
-                                            referenceFt, ft);
-    current->topHz -= VP37_referenceChange(VP37_LIMIT_FT_TOP_SLOPE_DHZ_PER_C,
-                                           referenceFt, ft);
-    return true;
-  }
-  return (delta >= -VP37_REFERENCE_SAME_FT_TOLERANCE) &&
-         (delta <= VP37_REFERENCE_SAME_FT_TOLERANCE);
+static bool VP37_referenceWithin(int32_t a, int32_t b, int32_t tolerance) {
+  const int32_t delta = a - b;
+  return (delta >= -tolerance) && (delta <= tolerance);
 }
 
 static bool VP37_referenceNear(int32_t a, int32_t b) {
-  const int32_t delta = a - b;
-  return (delta >= -VP37_CALIBRATION_STABLE_SPAN_HZ) &&
-         (delta <= VP37_CALIBRATION_STABLE_SPAN_HZ);
+  return VP37_referenceWithin(a, b, VP37_CALIBRATION_STABLE_SPAN_HZ);
 }
 
 static int16_t VP37_windowFt(const VP37CalibrationWindow *window) {
@@ -325,25 +308,30 @@ static int16_t VP37_windowFt(const VP37CalibrationWindow *window) {
                                      (int32_t)VP37_CALIBRATION_STABLE_SAMPLES);
 }
 
+/**
+ * @brief Install the axis of @p reference at the measured rest position.
+ * @param tolerance Largest accepted distance of the measured rest from the
+ * reference [Hz].
+ * @return False when the rest position does not match the reference.
+ */
 static bool VP37_applyReference(VP37Feedback *feedback,
                                 const VP37CalibrationReference *reference,
-                                const VP37CalibrationWindow *rest) {
+                                const VP37CalibrationWindow *rest,
+                                int32_t tolerance) {
   const int16_t ft = VP37_windowFt(rest);
-  if (!rest->fuelTempValid || !VP37_referenceFtValid(ft)) {
-    return false;
-  }
-  VP37CalibrationReference current;
-  if (!VP37_referenceAtTemperature(reference, ft, &current)) {
-    return false;
-  }
+  const bool ftValid = rest->fuelTempValid && VP37_referenceFtValid(ft);
+  // Both ends of the stroke hold over temperature: the reference applies at
+  // any fuel temperature.
+  VP37CalibrationReference current = *reference;
+  current.fuelTempDeciC = ft;
   const int32_t restHz = (int32_t)rest->baselineHz - rest->position;
   const int32_t width = current.restHz - current.topHz;
   if (!VP37_referenceValid(&current) || (restHz <= width) ||
-      !VP37_referenceNear(restHz, current.restHz)) {
+      !VP37_referenceWithin(restHz, current.restHz, tolerance)) {
     return false;
   }
   VP37_installCalibration(feedback, rest->position, rest->position + width, ft,
-                          true);
+                          ftValid);
   return true;
 }
 
@@ -372,32 +360,23 @@ static bool VP37_acceptSweep(VP37Pump *self,
       .topHz = (int32_t)rest->baselineHz - feedback->calibratedMax,
       .fuelTempDeciC = feedback->calibrationFtDeciC,
   };
-  if (!feedback->calibrationFtValid || !rest->fuelTempValid) {
-    // A failed fuel sensor still permits a measured axis for this run.
-    if (VP37_referenceNear(rest->position, feedback->calibratedMin) &&
-        VP37_calibrationPermitted(self, storage)) {
-      feedback->calibrationFtValid = false;
-      feedback->calibrationSource = VP37_CAL_SOURCE_MEASURED;
-      return true;
-    }
-    return false;
-  }
   if (!VP37_referenceValid(&measured) ||
-      !VP37_applyReference(feedback, &measured, rest)) {
+      !VP37_applyReference(feedback, &measured, rest,
+                           VP37_CALIBRATION_STABLE_SPAN_HZ)) {
     return false;
   }
   for (uint32_t previous = 0U; previous < learning->count; ++previous) {
-    VP37CalibrationReference average;
+    VP37CalibrationReference average = learning->candidates[previous];
     const int32_t width = measured.restHz - measured.topHz;
-    if (!VP37_referenceAtTemperature(&learning->candidates[previous],
-                                     measured.fuelTempDeciC, &average) ||
-        !VP37_referenceNear(average.restHz, measured.restHz) ||
+    average.fuelTempDeciC = measured.fuelTempDeciC;
+    if (!VP37_referenceNear(average.restHz, measured.restHz) ||
         !VP37_referenceNear(average.restHz - average.topHz, width)) {
       continue;
     }
     average.restHz = (average.restHz + measured.restHz + 1) / 2;
     average.topHz = (average.topHz + measured.topHz + 1) / 2;
-    if (VP37_applyReference(feedback, &average, rest) &&
+    if (VP37_applyReference(feedback, &average, rest,
+                            VP37_CALIBRATION_STABLE_SPAN_HZ) &&
         VP37_calibrationPermitted(self, storage)) {
       const hal_status_t status = storage->save(&average);
       deb("VP37 calibration reference: learned sweeps=%u flash=%s",
@@ -422,15 +401,8 @@ static bool VP37_learnReference(VP37Pump *self,
 #if !VP37_TELEMETRY_ENABLED
   (void)capture;
 #endif
-  const uint32_t startedMs = hal_millis();
-  while (!storage->allowed() &&
-         !hal_millis_deadline_expired(startedMs,
-                                      VP37_CALIBRATION_PERMISSION_TIMEOUT_MS)) {
-    self->callbacks.feedWatchdog();
-    hal_delay_ms(VP37_CALIBRATION_SAMPLE_INTERVAL_MS);
-  }
   if (!VP37_calibrationPermitted(self, storage)) {
-    derr("VP37 calibration sweep requires a stationary pump");
+    derr("VP37 calibration sweep not permitted by the board");
     return false;
   }
   VP37CalibrationLearning learning = {0};
@@ -452,7 +424,7 @@ static bool VP37_learnReference(VP37Pump *self,
 #if VP37_TELEMETRY_ENABLED
     VP37_calibrationTraceEnd(self, restSettled, rest.position);
 #endif
-    if (accepted || !restSettled) {
+    if (accepted || !restSettled || self->feedback.calibrationInterrupted) {
       return accepted;
     }
   }
@@ -483,14 +455,22 @@ bool VP37_startupCalibration(VP37Pump *self,
   } else {
     VP37CalibrationWindow rest = {0};
     VP37CalibrationReference reference = {0};
+    // Reuse and learning alike start only on the board's permission.
+    const bool servicesSet = (storage->calibrationPermitted != NULL) &&
+                             (storage->load != NULL) && (storage->save != NULL);
+    const bool permitted =
+        servicesSet && VP37_calibrationPermitted(self, storage);
+    if (servicesSet && !permitted) {
+      derr("VP37 calibration not permitted by the board");
+    }
     const bool restSettled =
-        (storage->allowed != NULL) && (storage->load != NULL) &&
-        (storage->save != NULL) &&
-        VP37_waitForCalibrationSettle(self, &rest, VP37_CAL_PHASE_START, 0U,
-                                      storage);
-    const bool reused = restSettled && (storage->load(&reference) == HAL_OK) &&
-                        VP37_referenceValid(&reference) &&
-                        VP37_applyReference(feedback, &reference, &rest);
+        permitted && VP37_waitForCalibrationSettle(
+                         self, &rest, VP37_CAL_PHASE_START, 0U, storage);
+    const bool stored = restSettled && (storage->load(&reference) == HAL_OK) &&
+                        VP37_referenceValid(&reference);
+    const bool reused =
+        stored && VP37_applyReference(feedback, &reference, &rest,
+                                      VP37_REFERENCE_REST_TOLERANCE_HZ);
     if (reused) {
       VP37_setReferenceSource(feedback, VP37_CAL_SOURCE_REUSED, &reference);
       deb("VP37 calibration reference: reused");
@@ -498,9 +478,19 @@ bool VP37_startupCalibration(VP37Pump *self,
 #if VP37_TELEMETRY_ENABLED
     VP37_calibrationTraceEnd(self, restSettled, rest.position);
 #endif
-    calibrated = reused ||
-                 (restSettled &&
-                  VP37_learnReference(self, storage, rest.baselineHz, capture));
+    /* The sweep runs once for a pump and on command. A rest position away
+     * from the stored reference is a fault, not a reason to move the
+     * actuator. */
+    const bool learn = restSettled && !stored;
+    if (stored && !reused) {
+      derr("VP37 calibration reference: rest %ld away from the stored %ld, "
+           "the pump stays stopped",
+           (long)((int32_t)rest.baselineHz - rest.position),
+           (long)reference.restHz);
+    }
+    calibrated =
+        reused ||
+        (learn && VP37_learnReference(self, storage, rest.baselineHz, capture));
   }
   if (!calibrated) {
     self->feedback.calibrationDone = false;
@@ -510,71 +500,14 @@ bool VP37_startupCalibration(VP37Pump *self,
                                        -VP37_PID_CORR_LIMIT_NEGATIVE,
                                        VP37_PID_CORR_LIMIT_POSITIVE_COLD);
   hal_pid_controller_reset(self->pid.controller);
-  deb("VP37 calibration: MIN=%d MIDDLE=%d MAX=%d FT=%d/10 valid=%d",
-      feedback->adjustMin, feedback->adjustMiddle, feedback->adjustMax,
-      (int)feedback->calibrationFtDeciC, feedback->calibrationFtValid);
+  // The axis on the sensor scale; control works on 0..VP37_STROKE_UNITS.
+  deb("VP37 calibration: MIN=%ld MIDDLE=%ld MAX=%ld FT=%d/10 valid=%d",
+      (long)feedback->calibratedMin,
+      (long)(feedback->calibratedMin +
+             ((feedback->calibratedMax - feedback->calibratedMin) / 2)),
+      (long)feedback->calibratedMax, (int)feedback->calibrationFtDeciC,
+      feedback->calibrationFtValid);
   return true;
-}
-
-#if VP37_LIMIT_FT_CORRECTION_ENABLED
-/**
- * @brief One step of the applied correction toward its target.
- * @param applied Correction in effect [Hz].
- * @param target Correction the present fuel temperature asks for [Hz].
- * @return The correction after this step, at most
- * VP37_LIMIT_FT_RATE_HZ_PER_STEP from @p applied.
- */
-static int16_t VP37_limitCorrectionStep(int16_t applied, int32_t target) {
-  const int32_t step =
-      hal_constrain(target - (int32_t)applied, -VP37_LIMIT_FT_RATE_HZ_PER_STEP,
-                    VP37_LIMIT_FT_RATE_HZ_PER_STEP);
-  return (int16_t)((int32_t)applied + step);
-}
-#endif
-
-bool VP37_followFuelTemperature(VP37Pump *self) {
-  bool changed = false;
-#if VP37_LIMIT_FT_CORRECTION_ENABLED
-  VP37Feedback *const feedback = &self->feedback;
-  // Without a reference there is nothing to correct from; with the sensor
-  // broken now the filter and the correction keep the values they have.
-  if (feedback->calibrationDone && feedback->calibrationFtValid &&
-      ((feedback->lastStatus & ADJ_STATUS_FUEL_TEMP_BROKEN) == 0U)) {
-    // Whole-degree readings toggle at a boundary; the filter averages them.
-    const float dt = (float)self->pidDtUs * 0.000001f;
-    feedback->fuelTempFilteredC =
-        hal_math_low_pass(dt / ((float)VP37_LIMIT_FT_FILTER_TAU_S + dt),
-                          feedback->fuelTempC, feedback->fuelTempFilteredC);
-    const float maxDeltaC = (float)VP37_LIMIT_FT_MAX_DELTA_C;
-    const float deltaC =
-        hal_constrain(feedback->fuelTempFilteredC -
-                          ((float)feedback->calibrationFtDeciC * 0.1f),
-                      -maxDeltaC, maxDeltaC);
-    // Slopes in 0.1 Hz/C.
-    const int16_t minCorrection = VP37_limitCorrectionStep(
-        feedback->limitCorrectionMin,
-        (int32_t)lroundf((float)VP37_LIMIT_FT_REST_SLOPE_DHZ_PER_C * 0.1f *
-                         deltaC));
-    const int16_t maxCorrection = VP37_limitCorrectionStep(
-        feedback->limitCorrectionMax,
-        (int32_t)lroundf((float)VP37_LIMIT_FT_TOP_SLOPE_DHZ_PER_C * 0.1f *
-                         deltaC));
-    changed = (minCorrection != feedback->limitCorrectionMin) ||
-              (maxCorrection != feedback->limitCorrectionMax);
-    if (changed) {
-      feedback->limitCorrectionMin = minCorrection;
-      feedback->limitCorrectionMax = maxCorrection;
-      feedback->adjustMin = feedback->calibratedMin + (int32_t)minCorrection;
-      feedback->adjustMax = feedback->calibratedMax + (int32_t)maxCorrection;
-      feedback->adjustMiddle =
-          ((feedback->adjustMax - feedback->adjustMin) / 2) +
-          feedback->adjustMin;
-    }
-  }
-#else
-  (void)self;
-#endif
-  return changed;
 }
 
 /**
@@ -616,15 +549,14 @@ VP37_waitForCalibrationSettle(VP37Pump *self, VP37CalibrationWindow *window,
     hal_delay_ms(VP37_CALIBRATION_SAMPLE_INTERVAL_MS);
     self->callbacks.feedWatchdog();
 
-    if (probe &&
-        (!self->callbacks.driveAllowed() || !self->callbacks.driveEnabled())) {
+    if (probe && !self->callbacks.driveAllowed()) {
       return false;
     }
-    if ((storage != NULL) &&
-        (!self->callbacks.driveAllowed() ||
-         ((pwm != 0U) &&
-          (!storage->allowed() || !self->callbacks.driveEnabled())))) {
-      self->feedback.calibrationInterrupted = true;
+    // While the command lifts the actuator the board must keep permitting
+    // it. At zero command the actuator rests on its stop, so the rest
+    // windows need no permission.
+    if ((storage != NULL) && (pwm != 0U) &&
+        !VP37_calibrationPermitted(self, storage)) {
       return false;
     }
     const adjustometer_reading_t reading = VP37_readAdjustometer(self);
@@ -650,7 +582,7 @@ VP37_waitForCalibrationSettle(VP37Pump *self, VP37CalibrationWindow *window,
           (reading.baselineHz > (uint32_t)VP37_REFERENCE_MAX_HZ) ||
           (reading.signalHz == 0U) ||
           (reading.signalHz > (uint32_t)VP37_REFERENCE_MAX_HZ) ||
-          ((reading.status & ADJ_STATUS_VOLTAGE_BAD) != 0U) ||
+          !VP37_calibrationSupplyValid() ||
           ((window->baselineHz != 0U) &&
            (reading.baselineHz != window->baselineHz))) {
         self->feedback.calibrationInterrupted = true;
@@ -728,8 +660,7 @@ hal_status_t VP37_probeCalibrationMaximum(VP37Pump *self, int32_t *maximum) {
       self->demand.requestedPercent != 0.0f || self->output.finalPWM != 0 ||
       self->demand.target != self->feedback.adjustMin ||
       self->demand.desired != self->feedback.adjustMin ||
-      self->pid.terms.integral != 0.0f || !self->callbacks.driveAllowed() ||
-      !self->callbacks.driveEnabled()) {
+      self->pid.terms.integral != 0.0f || !self->callbacks.driveAllowed()) {
     return HAL_ESTATE;
   }
   const int32_t pwm = VP37_getMaxAdjustometerPWMVal(self);

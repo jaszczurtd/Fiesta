@@ -1,9 +1,9 @@
 # Adjustometer as a plug-in module
 
-Use `Adjustometer:Adjustometer_Module_Rev1_3` on the host schematic. Its
+Use `Adjustometer:Adjustometer_Module_Rev1_4` on the host schematic. Its
 assigned footprint is
-`Adjustometer:Adjustometer_Module_45x36mm_Rev1_3`. Both represent the complete
-45 x 36 mm carrier in `../adjustometer.kicad_pcb`, revision 1.3, with five-pin
+`Adjustometer:Adjustometer_Module_45x36mm_Rev1_4`. Both represent the complete
+45 x 36 mm carrier in `../adjustometer.kicad_pcb`, revision 1.4, with five-pin
 J1 and J2. They are supplied under [CERN-OHL-P-2.0](CERN-OHL-P-2.0.txt).
 
 ## Add to another KiCad project
@@ -28,16 +28,16 @@ by this library.
 ## Pin mapping
 
 The module has ten electrical pads. Pads 1-5 mate with carrier J1;
-pads 6-10 mate with carrier J2. All three GND pins must connect to host GND.
+pads 6-10 mate with carrier J2. Both GND pins must connect to host GND.
 Coordinates below are in millimetres, viewed from above, with the carrier's
 upper-left corner at (0, 0), X to the right and Y down. No mirror is needed
 when the module sits above the host with its component side facing up.
 
 | Module pad | Carrier contact | Signal | X | Y |
 | --- | --- | --- | ---: | ---: |
-| 1 | J1.1 | Sensor winding A | 9.00 | 32.60 |
-| 2 | J1.2 | Sensor winding B | 11.54 | 32.60 |
-| 3 | J1.3 | GND | 14.08 | 32.60 |
+| 1 | J1.1 | Sensor coil end A | 9.00 | 32.60 |
+| 2 | J1.2 | Sensor coil common point | 11.54 | 32.60 |
+| 3 | J1.3 | Sensor coil end B | 14.08 | 32.60 |
 | 4 | J1.4 | GND | 16.62 | 32.60 |
 | 5 | J1.5 | Fuel temperature, pump harness pin 7 | 19.16 | 32.60 |
 | 6 | J2.1 | Regulated +5 V input | 41.50 | 12.00 |

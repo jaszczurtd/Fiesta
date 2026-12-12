@@ -20,10 +20,12 @@
 static bool VP37_decodeExtended(const uint8_t *buf,
                                 adjustometer_reading_t *out);
 
-/* A failed transfer (write and read phase) blocks the control step; it must
- * end within the communication cutoff, which the HAL default does not. */
-#if (2U * HAL_RP_I2C_TIMEOUT_US) >= (VP37_ADJ_COMM_CUTOFF_MS * 1000U)
-#error "Include vp37_hal_config.h from the board's hal_project_config.h"
+/* A failed transfer blocks the control step: a write phase that ends just
+ * before its timeout, a read phase that times out and the recovery after it.
+ * It must end within the communication cutoff, which the HAL default timeout
+ * does not. */
+#if VP37_ADJ_TRANSFER_MAX_US >= (VP37_ADJ_COMM_CUTOFF_MS * 1000U)
+#error "A failed feedback transfer can pass the cutoff: see vp37_hal_config.h"
 #endif
 
 adjustometer_reading_t VP37_readAdjustometer(VP37Pump *self) {
@@ -35,6 +37,16 @@ adjustometer_reading_t VP37_readAdjustometer(VP37Pump *self) {
   bool tornFrame = true;
   for (uint8_t attempt = 0U;
        (attempt < VP37_ADJ_FEEDBACK_ATTEMPTS) && tornFrame; attempt++) {
+    // While control runs, a repeat that could still fail at its full length
+    // must end before the cutoff of the last frame received; otherwise the
+    // read stops torn. Calibration and a stopped pump have no such cutoff.
+    if ((attempt != 0U) && self->vp37Initialized &&
+        self->feedback.acceptedValid &&
+        hal_elapsed_u32(hal_micros() + VP37_ADJ_TRANSFER_MAX_US,
+                        self->feedback.acceptedUs,
+                        VP37_ADJ_COMM_CUTOFF_MS * 1000U)) {
+      break;
+    }
     retries = attempt;
     status = self->callbacks.adjustometerTransfer(ADJUSTOMETER_EXT_REG_START,
                                                   frame, COUNTOF(frame));

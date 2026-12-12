@@ -87,8 +87,8 @@ extern "C" {
 /* VP37 start-up calibration of the ECU. STATUS reads where the pump stands
  * and the axis it runs with; CLEAR deletes the stored reference, so the next
  * start learns it again; RUN queues a calibration that ignores the stored
- * reference. CLEAR and RUN need an authenticated session and an engine that
- * has been still for the calibration interlock. */
+ * reference. CLEAR and RUN need an authenticated session; engine rotation
+ * does not refuse them, because the calibration keeps the stop valve closed. */
 #define SC_CMD_VP37_CAL_STATUS "SC_VP37_CAL_STATUS"
 #define SC_CMD_VP37_CAL_CLEAR "SC_VP37_CAL_CLEAR"
 #define SC_CMD_VP37_CAL_RUN "SC_VP37_CAL_RUN"

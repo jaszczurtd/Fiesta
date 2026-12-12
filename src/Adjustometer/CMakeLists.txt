@@ -29,7 +29,7 @@ list(FILTER MOCK_SOURCES EXCLUDE REGEX "/hal_gps\\.cpp$")
 
 # ── HAL utility sources compilable on host ─────────────────────────────────────
 set(HAL_UTIL_SOURCES
-    ${HAL_SRC}/hal/analog/hal_pulse_capture.cpp
+    ${HAL_SRC}/hal/analog/hal_adc_scan.cpp
     ${HAL_SRC}/hal/core/hal_assert.cpp
     ${HAL_SRC}/hal/core/hal_config.cpp
     ${HAL_HELPER_SOURCES}
@@ -56,6 +56,7 @@ set(HAL_UTIL_SOURCES
 
 # ── Adjustometer sources under test ────────────────────────────────────────────
 set(ADJ_SOURCES
+    ${ADJ_SRC}/adjustometer_ratio.c
     ${ADJ_SRC}/sensors.c
     ${ADJ_SRC}/telemetry.c
     ${ADJ_SRC}/led.c
@@ -97,33 +98,6 @@ target_compile_definitions(adj_mock PUBLIC
 target_link_libraries(adj_mock PUBLIC Threads::Threads)
 
 target_compile_options(adj_mock PRIVATE -Wall -Wextra -Wno-unused-parameter)
-
-add_library(adj_mock_common STATIC
-    ${MOCK_SOURCES}
-    ${HAL_UTIL_SOURCES}
-)
-
-target_include_directories(adj_mock_common BEFORE PUBLIC
-    ${ADJ_SRC}/tests/include
-    ${HAL_STUBS}
-)
-fiesta_include_hardware_header("${ADJ_HW_HEADER}" adj_mock_common)
-target_include_directories(adj_mock_common PUBLIC
-    ${HAL_MANAGED_INCLUDE_DIRS}
-    ${HAL_SRC}
-    ${HAL_SRC}/utils
-    ${ADJ_SRC}
-    ${CANDEFS}
-)
-
-target_compile_definitions(adj_mock_common PUBLIC
-    UNIT_TEST
-    UNITY_INCLUDE_CONFIG_H
-)
-
-target_link_libraries(adj_mock_common PUBLIC Threads::Threads)
-
-target_compile_options(adj_mock_common PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # ── Tests ─────────────────────────────────────────────────────────────────────
 add_subdirectory(tests)

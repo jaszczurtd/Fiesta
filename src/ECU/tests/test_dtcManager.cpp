@@ -190,6 +190,7 @@ void test_find_dtc_index_returns_expected_slots(void) {
   TEST_ASSERT_EQUAL_INT(10, findDtcIndex(DTC_CAN_BUS_FAULT));
   TEST_ASSERT_EQUAL_INT(11, findDtcIndex(DTC_SYSTEM_VOLTAGE_MALFUNCTION));
   TEST_ASSERT_EQUAL_INT(12, findDtcIndex(DTC_SYSTEM_VOLTAGE_HIGH));
+  TEST_ASSERT_EQUAL_INT(13, findDtcIndex(DTC_ENGINE_OVERSPEED));
 }
 
 void test_rpm_irq_init_failure_is_reportable_and_persistent(void) {

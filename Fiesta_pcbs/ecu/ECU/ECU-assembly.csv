@@ -125,4 +125,4 @@ U5,PCF8574P,118.0,87.5,0.0,Top,Package_DIP:DIP-16_W7.62mm
 U6,CD4051BM,123.0,114.0,0.0,Top,Package_SO:SOIC-16_3.9x9.9mm_P1.27mm
 U7,MCP2515_CAN,47.0,68.0,0.0,Top,FiestaFootprints:MCP2515_TJA1050_Module_J3_40x27mm
 U8,MCP2515_CAN,42.4,119.0,0.0,Top,FiestaFootprints:MCP2515_TJA1050_Module_J3_40x27mm
-U9,Adjustometer_Module_Rev1_3,157.0,72.0,180.0,Top,Adjustometer:Adjustometer_Module_45x36mm_Rev1_3
+U9,Adjustometer_Module_Rev1_4,157.0,72.0,180.0,Top,Adjustometer:Adjustometer_Module_45x36mm_Rev1_4

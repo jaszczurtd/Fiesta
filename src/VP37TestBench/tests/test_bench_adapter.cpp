@@ -41,8 +41,8 @@ void test_callbacks_cover_every_board_service(void) {
   const VP37Callbacks *cb = vp37BenchCallbacks();
   TEST_ASSERT_NOT_NULL(cb->writeQuantityPwm);
   TEST_ASSERT_NOT_NULL(cb->writeTimingPwm);
-  TEST_ASSERT_NOT_NULL(cb->setDriveEnabled);
-  TEST_ASSERT_NOT_NULL(cb->driveEnabled);
+  TEST_ASSERT_NOT_NULL(cb->setStopValveOpen);
+  TEST_ASSERT_NOT_NULL(cb->stopValveOpen);
   TEST_ASSERT_NOT_NULL(cb->adjustometerTransfer);
   TEST_ASSERT_NOT_NULL(cb->feedWatchdog);
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setCallbacks(&s_pump, cb));
@@ -69,7 +69,7 @@ void test_start_without_adjustometer_ends_baseline_not_ready(void) {
                            hal_mock_pwm_freq_get_frequency(quantity));
   TEST_ASSERT_EQUAL_UINT32(VP37_TIMING_PWM_FREQUENCY_HZ,
                            hal_mock_pwm_freq_get_frequency(timing));
-  // The enable output starts driven low: the drive stays off with no pump.
+  // The stop valve output starts driven low and stays so with no pump.
   TEST_ASSERT_TRUE(hal_mock_gpio_is_output(JH_HW_NODE_VP37_PIN_ENABLE));
   TEST_ASSERT_FALSE(hal_mock_gpio_get_state(JH_HW_NODE_VP37_PIN_ENABLE));
 }
@@ -89,15 +89,15 @@ void test_pwm_writes_are_active_low_like_the_ecu(void) {
       0, hal_mock_pwm_freq_get_value(vp37BenchQuantityChannel()));
 }
 
-void test_drive_enable_is_the_gpio_state(void) {
+void test_stop_valve_is_the_gpio_state(void) {
   (void)vp37BenchAdapterStart(&s_pump);
   const VP37Callbacks *cb = vp37BenchCallbacks();
-  cb->setDriveEnabled(true);
+  cb->setStopValveOpen(true);
   TEST_ASSERT_TRUE(hal_mock_gpio_get_state(JH_HW_NODE_VP37_PIN_ENABLE));
-  TEST_ASSERT_TRUE(cb->driveEnabled());
-  cb->setDriveEnabled(false);
+  TEST_ASSERT_TRUE(cb->stopValveOpen());
+  cb->setStopValveOpen(false);
   TEST_ASSERT_FALSE(hal_mock_gpio_get_state(JH_HW_NODE_VP37_PIN_ENABLE));
-  TEST_ASSERT_FALSE(cb->driveEnabled());
+  TEST_ASSERT_FALSE(cb->stopValveOpen());
 }
 
 void test_restart_of_a_running_pump_leaves_the_drive_alone(void) {
@@ -106,12 +106,12 @@ void test_restart_of_a_running_pump_leaves_the_drive_alone(void) {
   s_pump.vp37Initialized = true;
   s_pump.feedback.calibrationDone = true;
   const VP37Callbacks *cb = vp37BenchCallbacks();
-  cb->setDriveEnabled(true);
+  cb->setStopValveOpen(true);
   cb->writeQuantityPwm(500);
 
   TEST_ASSERT_EQUAL_INT(VP37_INIT_ALREADY_INITIALIZED,
                         vp37BenchAdapterStart(&s_pump));
-  // The drive stayed untouched: enable high, the command still on the pin.
+  // The drive stayed untouched: valve open, the command still on the pin.
   TEST_ASSERT_TRUE(hal_mock_gpio_get_state(JH_HW_NODE_VP37_PIN_ENABLE));
   TEST_ASSERT_EQUAL_INT(
       VP37_PWM_RESOLUTION - 500,
@@ -195,13 +195,29 @@ void test_pot_at_the_top_measures_the_stroke_again(void) {
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_saveCalibrationToKv(&stored));
   TEST_ASSERT_EQUAL_INT(HAL_ENOENT, s_startStorage->load(&read));
   TEST_ASSERT_TRUE(VP37_hasCalibrationInKv());
-  TEST_ASSERT_TRUE(s_startStorage->allowed());
+  TEST_ASSERT_TRUE(s_startStorage->calibrationPermitted());
   const VP37CalibrationReference measured = {
       .restHz = 80, .topHz = 7350, .fuelTempDeciC = 231};
   TEST_ASSERT_EQUAL_INT(HAL_OK, s_startStorage->save(&measured));
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_loadCalibrationFromKv(&read));
   TEST_ASSERT_EQUAL_INT32(7350, read.topHz);
   TEST_ASSERT_EQUAL_INT16(231, read.fuelTempDeciC);
+}
+
+void test_calibration_runs_whatever_the_stop_valve_does(void) {
+  // The bench has its own rule: the start neither closes nor reads the valve,
+  // and permits the calibration in either state.
+  startWithPot(0);
+  TEST_ASSERT_FALSE(s_startStorage->closesStopValve);
+  const VP37Callbacks *cb = vp37BenchCallbacks();
+  cb->setStopValveOpen(true);
+  TEST_ASSERT_TRUE(s_startStorage->calibrationPermitted());
+  cb->setStopValveOpen(false);
+  TEST_ASSERT_TRUE(s_startStorage->calibrationPermitted());
+  startWithPot(VP37_BENCH_POT_FORCE_CAL_RAW);
+  TEST_ASSERT_FALSE(s_startStorage->closesStopValve);
+  // A pump that started gets the valve open.
+  TEST_ASSERT_TRUE(hal_mock_gpio_get_state(JH_HW_NODE_VP37_PIN_ENABLE));
 }
 
 void test_demand_waits_for_the_pot_after_a_forced_calibration(void) {
@@ -234,12 +250,13 @@ int main(void) {
   RUN_TEST(test_callbacks_cover_every_board_service);
   RUN_TEST(test_start_without_adjustometer_ends_baseline_not_ready);
   RUN_TEST(test_pwm_writes_are_active_low_like_the_ecu);
-  RUN_TEST(test_drive_enable_is_the_gpio_state);
+  RUN_TEST(test_stop_valve_is_the_gpio_state);
   RUN_TEST(test_restart_of_a_running_pump_leaves_the_drive_alone);
   RUN_TEST(test_restart_does_not_exhaust_the_pwm_pool);
   RUN_TEST(test_adjustometer_transfer_reads_registers_over_the_bus);
   RUN_TEST(test_normalized_demand_follows_the_pot);
   RUN_TEST(test_pot_at_the_top_measures_the_stroke_again);
+  RUN_TEST(test_calibration_runs_whatever_the_stop_valve_does);
   RUN_TEST(test_demand_waits_for_the_pot_after_a_forced_calibration);
   return UNITY_END();
 }

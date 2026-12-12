@@ -3,6 +3,7 @@
 // Adjustometer transfer, no ECU sources. The transfer keeps the semantics the
 // suite was written against on the I2C mock: a busy bus refuses the transfer,
 // a script serves its bytes in order, and an exhausted script serves zeros.
+#include "../../fiesta_sensor_helpers.h"
 #include "../vp37_internal.h"
 #include "hal/impl/.mock/hal_mock.h"
 #include "vp37_pump_setup.h"
@@ -19,9 +20,10 @@ static struct {
   int scriptLength;
   int scriptPosition;
   bool busy;
+  uint32_t failUs; /* A refused transfer takes this long, like a timeout. */
   int32_t lastQuantityPwm;
   int32_t lastTimingPwm;
-  bool driveEnabled;
+  bool stopValveOpen;
 } s_vp37Board;
 
 /** @brief Replace the transfer script, like one hal_mock_i2c_inject_rx(). */
@@ -39,12 +41,20 @@ static inline void vp37AdjustometerTransferBusy(bool busy) {
   s_vp37Board.busy = busy;
 }
 
+/** @brief Make each refused transfer advance the clock by @p us. */
+static inline void vp37AdjustometerTransferFailUs(uint32_t us) {
+  s_vp37Board.failUs = us;
+}
+
 static inline hal_status_t vp37FixtureTransfer(uint8_t reg, uint8_t *data,
                                                size_t length) {
   if (reg != ADJUSTOMETER_FEEDBACK_START && reg != ADJUSTOMETER_EXT_REG_START) {
     return HAL_EINVAL;
   }
   if (s_vp37Board.busy) {
+    if (s_vp37Board.failUs != 0U) {
+      hal_mock_advance_micros(s_vp37Board.failUs);
+    }
     return HAL_EBUS;
   }
   /* Feedback scripts omit optional registers. Model their absence without
@@ -71,10 +81,12 @@ static inline void vp37FixtureWriteQuantity(int32_t command) {
 static inline void vp37FixtureWriteTiming(int32_t command) {
   s_vp37Board.lastTimingPwm = command;
 }
-static inline void vp37FixtureSetEnabled(bool enabled) {
-  s_vp37Board.driveEnabled = enabled;
+static inline void vp37FixtureSetStopValveOpen(bool open) {
+  s_vp37Board.stopValveOpen = open;
 }
-static inline bool vp37FixtureEnabled(void) { return s_vp37Board.driveEnabled; }
+static inline bool vp37FixtureStopValveOpen(void) {
+  return s_vp37Board.stopValveOpen;
+}
 
 /** @brief The fake board services every module test drives the pump with. */
 static inline const VP37Callbacks *vp37ModuleCallbacks(void) {
@@ -82,8 +94,8 @@ static inline const VP37Callbacks *vp37ModuleCallbacks(void) {
     VP37Callbacks value = {};
     value.writeQuantityPwm = vp37FixtureWriteQuantity;
     value.writeTimingPwm = vp37FixtureWriteTiming;
-    value.setDriveEnabled = vp37FixtureSetEnabled;
-    value.driveEnabled = vp37FixtureEnabled;
+    value.setStopValveOpen = vp37FixtureSetStopValveOpen;
+    value.stopValveOpen = vp37FixtureStopValveOpen;
     value.adjustometerTransfer = vp37FixtureTransfer;
     return value;
   }();
@@ -96,13 +108,19 @@ static inline VP37Pump *vp37TestPump(void) {
   return &pump;
 }
 
-/** @brief Feed the supply divider the module reads through the HAL ADC. */
+/** @brief Feed the supply divider the module reads through the HAL ADC.
+ * The injected code undoes the converter correction of the target
+ * (fiesta_adc_compensate()), so the module reads @p volts back to one code. */
 static inline void injectLocalSupplyVoltage(float volts) {
   const float ratio = ((float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_HIGH_OHMS +
                        (float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_LOW_OHMS) /
                       (float)JH_HW_NODE_VP37_PROP_SUPPLY_DIVIDER_LOW_OHMS;
-  int adc = (int)((volts / ratio) * (4095.0f / 3.3f) + 0.5f);
-  adc = hal_constrain(adc, 0, 4095);
+  const int ideal =
+      hal_constrain((int)((volts / ratio) * (4095.0f / 3.3f) + 0.5f), 0, 4095);
+  int adc = ideal;
+  while ((adc > 0) && (fiesta_adc_compensate(adc) > ideal)) {
+    adc--;
+  }
   hal_mock_adc_inject(JH_HW_NODE_VP37_PIN_SUPPLY_ADC, adc);
 }
 

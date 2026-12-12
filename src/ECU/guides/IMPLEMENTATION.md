@@ -57,9 +57,28 @@ telemetry or for the global values it feeds. The bench telemetry waits on core
 by core 0 during a step made the step about 300 µs longer on average. The
 bench trace buffer uses one atomic state to transfer ownership between capture
 and output. The PCF8574 output latch and the DTC manager with its storage
-sit behind mutexes. The Adjustometer has its own I²C bus, and its transfers
-take only that bus's HAL lock, never the expander mutex. Flash writes stay on
-core 0.
+sit behind mutexes. The latch holds the byte the ECU commands: reading a pin
+leaves it alone, and a byte the expander did not take goes out again on every
+medium-rate tick until it does, so a relay switched off during a bus fault
+still switches off. The Adjustometer has its own I²C bus, and its transfers
+take only that bus's HAL lock, never the expander mutex. Core 0 can start
+a flash write when the shaft is still and VP37 has released the outputs
+for it. A nonzero quantity PWM command or a request to open P7 blocks new
+writes and waits for any write already in progress. While writes are
+blocked, the DTC manager keeps changes in RAM. With the pump ready, core 0
+can de-energize relay K1 for one automatic DTC write attempt per engine stop.
+A failed write stays pending. Core 0 can try again after it detects rotation
+and the engine stops again, or once the pump releases the outputs while the
+engine is still. DTC storage and calibration deletion both require core 1
+to pause the ready pump at a control-step boundary with zero demand and
+zero quantity PWM.
+
+The VP37 services (Adjustometer reads, fuel temperature, published status)
+start before the ECU checks the drive's PWM channels. Core 0 waits for
+core 1 to report whether it attached the Hall interrupt. Failure keeps
+the pump stopped and raises U190C. A missing PWM channel
+raises its DTC and keeps the drive stopped, while the Adjustometer stays read
+and its fuel temperature keeps reaching CAN and OBD.
 
 Core 1 reads the Adjustometer registers `0x05..0x34` in one 48-byte I2C
 transaction. The fast feedback block supplies all control fields; the optional
@@ -83,9 +102,25 @@ On core 1, `RPM_process()` briefly masks local interrupts to copy nine
 timestamps. It calculates RPM from the newest one to eight periods within
 25 ms, using one period when it is longer than that window. The first edge
 starts acquisition and the second gives a measurement. Integer rounding has
-no additive correction, and the result is not clamped at the engine limit,
-so the VP37 interlock can detect overspeed. Core 0 reads the published RPM
-with an atomic scalar load.
+no additive correction. Core 0 reads this averaged speed with an atomic
+scalar load for telemetry.
+
+The VP37 guard works directly on the periods the interrupt accepts. With
+32 edges per revolution, 375 µs is exactly 5000 rpm. Four consecutive
+shorter accepted periods (`RPM_OVERSPEED_CONFIRM_PERIODS` in `config.h`)
+block the drive, also before the first `RPM_process()` call. At 5000 rpm
+they last 1.5 ms, less than one 5 ms control step. A single glitch edge
+splits one period into at most two short ones, and a Hall interrupt served
+late shortens only the next period, so even both together leave the drive
+on. A rejected edge neither extends nor breaks the run, and a capture
+restarted after signal loss counts from zero. The overspeed indication
+clears when an accepted period corresponds to 5000 rpm or less, or after
+20 ms without another accepted edge.
+The IRQ retains short events until core 0 can report P0219. The valve
+opening check and the control loop use the same guard. At the end of a
+forced calibration the ECU also requires 500 ms without a Hall edge before
+reopening the valve. Even an edge too short for the speed measurement restarts
+this interval.
 
 Signal loss expires after three times the latest accepted period, bounded
 to 20-500 ms. The first edge gets 500 ms for acquiring the second one. On
@@ -115,20 +150,21 @@ firmware variants' ELF memory maps when changing these buffers or RAM code.
 | File | Responsibility |
 |---|---|
 | [`start.c`](../../../src/ECU/start.c) | start-up order, soft-timer table, watchdog, both core loops |
-| [`sensors.c`](../../../src/ECU/sensors.c) | analog inputs and filtered driver-demand cache, PCF8574 outputs, I²C register reads, PWM channels with the pin polarity of their drivers |
+| [`sensors.c`](../../../src/ECU/sensors.c) | analog inputs, including `F_VOLTS` from the ECU's own supply divider, and filtered driver-demand cache, PCF8574 outputs, I²C register reads, PWM channels with the pin polarity of their drivers |
 | [`can.c`](../../../src/ECU/can.c) | main CAN frames, including the RPM publisher |
 | [`obd-2.c`](../../../src/ECU/obd-2.c) | OBD CAN input and ISO-TP responses |
 | [`obd_j1979.c`](../../../src/ECU/obd_j1979.c) | SAE J1979 services and Mode 01 PIDs |
 | [`obd_ford_diag.c`](../../../src/ECU/obd_ford_diag.c) | Ford EEC-V UDS, KWP2000, and SCP services |
 | [`dtcManager.c`](../../../src/ECU/dtcManager.c) | DTC storage and diagnostic reads; the codes it registers are the aliases in [`dtc_codes.h`](../../../src/ECU/dtc_codes.h), and their descriptions come from the shared catalogue |
+| [`ecuPersistence.c`](../../../src/ECU/ecuPersistence.c) | serializes flash transactions and checks Hall motion and active VP37 outputs before writing |
 | [`src/common/obdDefinitions/`](../../../src/common/obdDefinitions/) | the DTC catalogue shared by the modules: the generic SAE J2012 codes and the project's U19xx codes with their descriptions, the description lookup and the printed form (`P0116`); its translation units are the list in [`obdDefinitions_sources.txt`](../../../src/common/obdDefinitions/obdDefinitions_sources.txt), read like the VP37 list below |
-| [`rpm.c`](../../../src/ECU/rpm.c) | engine speed from the Hall sensor interrupt |
+| [`rpm.c`](../../../src/ECU/rpm.c) | Hall capture, averaged engine speed and overspeed detection over consecutive periods for the VP37 drive and P0219 |
 | [`src/common/vp37/`](../../../src/common/vp37/) | the VP37 module, shared by the ECU and VP37TestBench; its translation units are the list in [`vp37_sources.txt`](../../../src/common/vp37/vp37_sources.txt), which the host-test build reads through CMake and `sync_vscode_projects.py` writes into the firmware manifests of the modules the registry marks with `sharedSources` |
 | [`vp37.c`](../../../src/common/vp37/vp37.c) | VP37 pump: start-up, the position-demand entry points, and the control cycle that calls the units below |
-| [`vp37_adapter.c`](../../../src/ECU/vp37_adapter.c) | the ECU's board services for VP37 (PWM channels, PCF8574 enable, engine-speed guard, Adjustometer bus transfer), its start-up, `F_FUEL_TEMP`/`F_VOLTS` from the published status, the fuel temperature validity for CAN and OBD, U190A after a lasting fuel sensor fault, and P0560/P0563/U190B after a lasting supply fault |
+| [`vp37_adapter.c`](../../../src/ECU/vp37_adapter.c) | the ECU's board services for VP37 (PWM channels, the stop valve on PCF8574 P7, engine-speed guard, Adjustometer bus transfer), P7 checks during calibration, safe pause for reference deletion, the Adjustometer reads between calibration attempts, `F_FUEL_TEMP` from the published status, the fuel temperature validity for CAN and OBD, U190A after a lasting fuel sensor fault, and P0560/P0563/U190B after a lasting supply fault |
 | [`vp37_adjustometer.c`](../../../src/common/vp37/vp37_adjustometer.c) | Adjustometer frames, the diagnostic extension, and the start-up baseline wait |
 | [`vp37_snapshot.c`](../../../src/common/vp37/vp37_snapshot.c) | state published at the end of each control step and the lock-free copies of it |
-| [`vp37_feedback.c`](../../../src/common/vp37/vp37_feedback.c) | signed Adjustometer position, the calibration sweep, and the limits that follow the fuel temperature |
+| [`vp37_feedback.c`](../../../src/common/vp37/vp37_feedback.c) | signed Adjustometer position, the calibration sweep and the stored calibration reference |
 | [`vp37_compensation.c`](../../../src/common/vp37/vp37_compensation.c) | corrections for supply voltage, fuel temperature, and coil resistance |
 | [`vp37_control.c`](../../../src/common/vp37/vp37_control.c) | feedforward from the holding map, learned trim, PID, dead zone, and hold |
 | [`vp37_current.c`](../../../src/common/vp37/vp37_current.c) | coil current measured on the shunt |

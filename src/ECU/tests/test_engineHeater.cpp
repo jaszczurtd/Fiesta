@@ -13,7 +13,8 @@
  *
  * Relevant constants (config.h / canDefinitions.h):
  *   TEMP_HEATER_STOP       =  80   heater off above this coolant temp
- *   MINIMUM_VOLTS_AMOUNT   = 13.0  heater off below this voltage
+ *   HEATING_VOLTS_ON       = 13.2  an idle heater starts from this voltage
+ *   HEATING_VOLTS_OFF      = 12.8  a running heater stops below it
  *   RPM_MIN                = 350   heater off when engine stopped
  *
  * Heater Hi/Lo selection when all conditions allow heating:
@@ -79,13 +80,77 @@ void test_heater_lo_on_at_stop_temp_boundary(void) {
 }
 
 void test_heater_off_low_voltage(void) {
-  setGlobalValue(F_VOLTS, MINIMUM_VOLTS_AMOUNT - 0.5f);
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_OFF - 0.5f);
   TEST_ASSERT_FALSE(heaterLoOn(&eheater));
 }
 
-void test_heater_on_at_minimum_voltage_boundary(void) {
-  setGlobalValue(F_VOLTS, MINIMUM_VOLTS_AMOUNT);
+void test_heater_starts_only_from_the_on_threshold(void) {
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_ON - 0.05f);
+  TEST_ASSERT_FALSE(heaterLoOn(&eheater));
+
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_ON);
   TEST_ASSERT_TRUE(heaterLoOn(&eheater));
+}
+
+void test_heater_keeps_running_down_to_the_off_threshold(void) {
+  TEST_ASSERT_TRUE(heaterLoOn(&eheater));
+  TEST_ASSERT_TRUE(eheater.heaterHiEnabled);
+
+  /* Its own load pulls the rail between the thresholds: it stays on. */
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_ON - 0.05f);
+  TEST_ASSERT_TRUE(heaterLoOn(&eheater));
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_OFF);
+  TEST_ASSERT_TRUE(heaterLoOn(&eheater));
+  TEST_ASSERT_TRUE(eheater.heaterHiEnabled);
+
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_OFF - 0.05f);
+  TEST_ASSERT_FALSE(heaterLoOn(&eheater));
+  TEST_ASSERT_FALSE(eheater.heaterHiEnabled);
+
+  /* Recovering back above the off threshold is not enough to restart it. */
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_ON - 0.05f);
+  TEST_ASSERT_FALSE(heaterLoOn(&eheater));
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_ON);
+  TEST_ASSERT_TRUE(heaterLoOn(&eheater));
+}
+
+void test_lo_only_heater_keeps_running_down_to_the_off_threshold(void) {
+  setGlobalValue(F_COOLANT_TEMP, 60.0f);
+  TEST_ASSERT_TRUE(heaterLoOn(&eheater));
+  TEST_ASSERT_FALSE(eheater.heaterHiEnabled);
+
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_OFF);
+  TEST_ASSERT_TRUE(heaterLoOn(&eheater));
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_OFF - 0.05f);
+  TEST_ASSERT_FALSE(heaterLoOn(&eheater));
+}
+
+void test_hi_joining_a_running_lo_needs_the_on_threshold(void) {
+  setGlobalValue(F_COOLANT_TEMP, 60.0f);
+  TEST_ASSERT_TRUE(heaterLoOn(&eheater));
+  TEST_ASSERT_FALSE(eheater.heaterHiEnabled);
+
+  // Colder coolant asks for Hi too, but the rail sits between the
+  // thresholds: Lo keeps running, Hi does not start.
+  setGlobalValue(F_COOLANT_TEMP, 45.0f);
+  setGlobalValue(F_VOLTS, 12.9f);
+  TEST_ASSERT_TRUE(heaterLoOn(&eheater));
+  TEST_ASSERT_FALSE(eheater.heaterHiEnabled);
+
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_ON);
+  TEST_ASSERT_TRUE(heaterLoOn(&eheater));
+  TEST_ASSERT_TRUE(eheater.heaterHiEnabled);
+}
+
+void test_heater_stopped_by_another_condition_needs_the_on_threshold(void) {
+  TEST_ASSERT_TRUE(heaterLoOn(&eheater));
+
+  setGlobalValue(F_RPM, 0.0f);
+  TEST_ASSERT_FALSE(heaterLoOn(&eheater));
+
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_OFF);
+  setGlobalValue(F_RPM, (float)(RPM_MIN + 10));
+  TEST_ASSERT_FALSE(heaterLoOn(&eheater));
 }
 
 void test_heater_off_engine_stopped(void) {
@@ -234,7 +299,7 @@ void test_heater_state_disables_when_conditions_fail(void) {
   TEST_ASSERT_TRUE(eheater.heaterLoEnabled);
   TEST_ASSERT_TRUE(eheater.heaterHiEnabled);
 
-  setGlobalValue(F_VOLTS, MINIMUM_VOLTS_AMOUNT - 0.5f);
+  setGlobalValue(F_VOLTS, HEATING_VOLTS_OFF - 0.5f);
   engineHeater_process(&eheater);
   TEST_ASSERT_FALSE(eheater.heaterHiEnabled);
   TEST_ASSERT_FALSE(eheater.heaterLoEnabled);
@@ -252,7 +317,11 @@ int main(void) {
   RUN_TEST(test_heater_off_above_stop_temp);
   RUN_TEST(test_heater_lo_on_at_stop_temp_boundary);
   RUN_TEST(test_heater_off_low_voltage);
-  RUN_TEST(test_heater_on_at_minimum_voltage_boundary);
+  RUN_TEST(test_heater_starts_only_from_the_on_threshold);
+  RUN_TEST(test_heater_keeps_running_down_to_the_off_threshold);
+  RUN_TEST(test_lo_only_heater_keeps_running_down_to_the_off_threshold);
+  RUN_TEST(test_hi_joining_a_running_lo_needs_the_on_threshold);
+  RUN_TEST(test_heater_stopped_by_another_condition_needs_the_on_threshold);
   RUN_TEST(test_heater_off_engine_stopped);
   RUN_TEST(test_heater_on_rpm_at_min_boundary);
   RUN_TEST(test_heater_off_rpm_below_min_boundary);

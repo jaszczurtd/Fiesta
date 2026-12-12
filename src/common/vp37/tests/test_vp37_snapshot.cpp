@@ -34,8 +34,8 @@ extern "C" void __wrap_hal_delay_us(uint32_t us) {
 
 static void noQuantity(int32_t command) { (void)command; }
 static void noTiming(int32_t command) { (void)command; }
-static void noEnable(bool enabled) { (void)enabled; }
-static bool notEnabled(void) { return false; }
+static void noValve(bool open) { (void)open; }
+static bool valveClosed(void) { return false; }
 static hal_status_t noAdjustometer(uint8_t reg, uint8_t *data, size_t len) {
   (void)reg;
   (void)data;
@@ -71,8 +71,8 @@ void setUp(void) {
   VP37Callbacks table = {};
   table.writeQuantityPwm = noQuantity;
   table.writeTimingPwm = noTiming;
-  table.setDriveEnabled = noEnable;
-  table.driveEnabled = notEnabled;
+  table.setStopValveOpen = noValve;
+  table.stopValveOpen = valveClosed;
   table.adjustometerTransfer = noAdjustometer;
   TEST_ASSERT_EQUAL_INT(HAL_OK, VP37_setCallbacks(&s_pump, &table));
 }

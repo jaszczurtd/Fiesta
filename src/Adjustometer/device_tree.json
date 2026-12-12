@@ -2,10 +2,16 @@
   "$schema": "../JaszczurHAL/config/hardware/device_tree.schema.json",
   "schemaVersion": 1,
   "nodes": {
-    "oscillator": {
-      "compatible": "jaszczurhal,gpio-input",
-      "properties": { "pull": "up" }
+    "excitationA": {
+      "compatible": "jaszczurhal,pwm-output",
+      "properties": { "activeLow": false }
     },
+    "excitationB": {
+      "compatible": "jaszczurhal,pwm-output",
+      "properties": { "activeLow": false }
+    },
+    "excitationMonitor": { "compatible": "jaszczurhal,adc-input" },
+    "coilCommon": { "compatible": "jaszczurhal,adc-input" },
     "supplyVoltage": { "compatible": "jaszczurhal,adc-input" },
     "fuelTemperature": { "compatible": "jaszczurhal,adc-input" }
   },
@@ -24,7 +30,32 @@
         }
       },
       "nodes": {
-        "oscillator": { "present": true, "pins": { "in": 2 } },
+        "excitationA": { "present": true, "pins": { "out": 2 } },
+        "excitationB": { "present": true, "pins": { "out": 3 } },
+        "excitationMonitor": { "present": true, "pins": { "in": 26 } },
+        "coilCommon": { "present": true, "pins": { "in": 27 } },
+        "supplyVoltage": { "present": true, "pins": { "in": 29 } },
+        "fuelTemperature": { "present": true, "pins": { "in": 28 } }
+      }
+    },
+    "rp2350-zero": {
+      "target": "rp2350-arm",
+      "board": "rp2350-zero",
+      "clock": { "tree": "default" },
+      "statusLed": { "node": "board.statusLed", "pixelOrder": "RGB" },
+      "buses": {
+        "ecu": {
+          "kind": "i2c",
+          "index": 0,
+          "frequencyHz": 400000,
+          "pins": { "sda": 0, "scl": 1 }
+        }
+      },
+      "nodes": {
+        "excitationA": { "present": true, "pins": { "out": 2 } },
+        "excitationB": { "present": true, "pins": { "out": 3 } },
+        "excitationMonitor": { "present": true, "pins": { "in": 26 } },
+        "coilCommon": { "present": true, "pins": { "in": 27 } },
         "supplyVoltage": { "present": true, "pins": { "in": 29 } },
         "fuelTemperature": { "present": true, "pins": { "in": 28 } }
       }

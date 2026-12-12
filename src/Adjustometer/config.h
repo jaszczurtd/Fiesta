@@ -2,16 +2,19 @@
 
 #include "../common/adjustometer_protocol.h"
 #include "../common/vp37_drive_config.h"
+#include "adjustometer_ratio.h"
 #include "hardwareConfig.h"
 
 #define WATCHDOG_TIME 4000
 #define CORE_OPERATION_DELAY 1
+/* Core 0 has to take every scan block before the next one is complete. */
+#define CORE0_POLL_US 100U
+/* Averaging window: one period of the actuator drive, so its ripple cancels. */
 #ifndef ADJUSTOMETER_PWM_FILTER_US
 #define ADJUSTOMETER_PWM_FILTER_US (1000000U / VP37_PWM_FREQUENCY_HZ)
 #endif
-#if ADJUSTOMETER_PWM_FILTER_US != 0 &&                                         \
-    (ADJUSTOMETER_PWM_FILTER_US < 1000 || ADJUSTOMETER_PWM_FILTER_US > 20000)
-#error "ADJUSTOMETER_PWM_FILTER_US must be zero or 1000..20000 us"
+#if ADJUSTOMETER_PWM_FILTER_US < 1000 || ADJUSTOMETER_PWM_FILTER_US > 20000
+#error "ADJUSTOMETER_PWM_FILTER_US must be 1000..20000 us"
 #endif
 #define ADJUSTOMETER_EXT_UPDATE_MS 10U
 
@@ -24,52 +27,65 @@
 #error "ADJUSTOMETER_FEEDBACK_MIN_PUBLISH_MS must be in 0..5 ms"
 #endif
 
-// Retain 128 periods, update every 32 after baseline; the drive-period
-// filter needs the overlap.
-#ifndef ADJUSTOMETER_SLIDING_WINDOW
-#define ADJUSTOMETER_SLIDING_WINDOW 1
-#endif
-#if ADJUSTOMETER_SLIDING_WINDOW != 0 && ADJUSTOMETER_SLIDING_WINDOW != 1
-#error "ADJUSTOMETER_SLIDING_WINDOW must be 0 or 1"
-#endif
-#if ADJUSTOMETER_PWM_FILTER_US && !ADJUSTOMETER_SLIDING_WINDOW
-#error "The PWM-period filter requires overlapping capture windows"
-#endif
-
 #define DEBUG_DEEP 1
 
-// Oscillator warm-up time after cold power-on [ms].
-// The LC oscillator frequency can overshoot during the first few hundred
-// milliseconds of operation.  Capturing the baseline during this transient
-// causes inverted VP37 calibration values on the ECU.  This delay lets the
-// oscillator settle before the Hall-sensor ISR starts counting pulses.
-#define ADJUSTOMETER_WARMUP_MS 500U
+/* The converter needs at least this long per conversion on RP2040 and
+ * RP2350. */
+#define ADJUSTOMETER_SCAN_CONVERSION_NS 2000U
 
-// Baseline lock uses adaptive tracking and must converge quickly.
-#define ADJUSTOMETER_BASELINE_MIN_TIME_MS 80U
-#define ADJUSTOMETER_BASELINE_MAX_TIME_MS 250U
+/* Whole excitation periods in the averaging window. 60 periods in 1248
+ * frames give 20.8 frames a period (12.019 kHz at 4 us a frame): the sampling
+ * instants visit 104 evenly spaced places of the period before they repeat,
+ * and a scan block of 208 frames holds two such cycles. Both the 125 MHz and
+ * the 150 MHz timer clock give this period in whole counts. */
+#define ADJUSTOMETER_EXCITATION_PERIODS 60U
 
-// Convergence criteria for locking baseline.
-#define ADJUSTOMETER_BASELINE_TRACK_SHIFT 2U
-#define ADJUSTOMETER_BASELINE_LOCK_TOLERANCE_HZ 12U
-#define ADJUSTOMETER_BASELINE_LOCK_WINDOWS 6U
+/* The window is this many scan blocks; a new result follows every block, so
+ * the ECU reads a sample at most one block old. */
+#define ADJUSTOMETER_WINDOW_BLOCKS 6U
 
-// Post-convergence verification: after baseline locks, continue monitoring
-// for VERIFY_MS.  If the EMA-filtered frequency drifts more than
-// VERIFY_DRIFT_HZ from the captured baseline, convergence restarts.
-// This catches slow oscillator warm-up drift that the fast convergence
-// window (±12 Hz over ~21 ms) cannot detect.
-#define ADJUSTOMETER_BASELINE_VERIFY_MS 1000U
-#define ADJUSTOMETER_BASELINE_VERIFY_DRIFT_HZ 500U
+/* The fuel temperature and supply inputs are read this often, in a pause of
+ * the scan shorter than one block [ms]. */
+#define ADJUSTOMETER_AUX_PERIOD_MS 250U
 
-// Near-zero spike suppression with hysteresis.
-// Enter threshold must be wide enough to suppress post-manipulation thermal/
-// mechanical settling of the sensor (typically ~30-50 Hz residual that decays
-// over minutes).  At full-scale ~8000 Hz the deadband is ~0.5 %.
-#define ADJUSTOMETER_ZERO_HOLD_ENTER_HZ 40
-#define ADJUSTOMETER_ZERO_HOLD_EXIT_HZ 50
-#define ADJUSTOMETER_ZERO_HOLD_RELEASE_WINDOWS 2U
+/* Value published as the zero reference. The ECU takes position as this
+ * reference minus the signal, as it did with the oscillator. */
+#define ADJUSTOMETER_RATIO_BASELINE ADJUSTOMETER_RATIO_CENTER
 
-// ADC EMA filter: alpha = 1/(2^SHIFT).  SHIFT=3 -> 12.5% new, 87.5% old.
-// Fuel temp and voltage change slowly, so heavy smoothing is fine.
+/* Direction in which the ring moves the ratio of the common point to the
+ * driven end [deg], and published counts per unit of that ratio. Bench
+ * 2026-12-12 at 12.02 kHz with the 57/47 divider: the stroke runs from rest
+ * to top at 17 deg, within 0.1 deg, and is 0.711 units long, so 11550 counts
+ * per unit make it about 8210 counts, close to the span the oscillator gave
+ * in hertz, and the control settings keep their scale. Between the ends the
+ * path bows up to 0.024 units off this direction. */
+#define ADJUSTOMETER_DETECTION_AXIS_DEG 17U
+#define ADJUSTOMETER_COUNTS_PER_UNIT 11550U
+
+/* Shape of the position axis. The ratio along the axis rises faster than the
+ * oscillator frequency fell: the same holding current puts a mid-stroke hold
+ * further up the ratio stroke than the oscillator read. The bend restores
+ * that scale, so the positions the ECU maps and settings refer to stay where
+ * they were. Bench 2026-12-12 at 12.02 kHz (holding current of 30 holds
+ * against 268 oscillator holds): stroke from -0.358 over 0.711 along the
+ * axis, bend -0.263, residual 1.2 % of the stroke. */
+#define ADJUSTOMETER_AXIS_ORIGIN_PERMILLE (-358)
+#define ADJUSTOMETER_AXIS_SPAN_PERMILLE 711U
+#define ADJUSTOMETER_AXIS_BEND_PERMILLE (-263)
+
+/* Plausibility limits in ADC counts at the coil end. Bench 2026-12-12: the
+ * excitation amplitude is 834 at rest, 1043 at 86 % of the stroke and about
+ * 1080 at the top; the means lie within 20 counts at rest. A broken winding
+ * lets the driven end swing over the whole supply; a broken common wire
+ * leaves that pin at half the supply. */
+#define ADJUSTOMETER_EXCITATION_MIN 450U
+#define ADJUSTOMETER_EXCITATION_MAX 1350U
+#define ADJUSTOMETER_MEAN_MISMATCH_MAX 400U
+
+/* No new valid window for this long reports signal loss [us]. */
+#define ADJUSTOMETER_SIGNAL_LOSS_US 10000U
+
+// ADC EMA filter: alpha = 1/(2^SHIFT).  SHIFT=3 -> 12.5% new, 87.5% old,
+// one step per reading of the slow inputs. Fuel temp and voltage change
+// slowly, so heavy smoothing is fine.
 #define ADC_EMA_SHIFT 3U

@@ -10,6 +10,8 @@ TESTABLE_STATIC float VP37_strokeTaper(const float *knots, size_t count,
                                        float percent);
 static float VP37_mapTrimAt(const VP37Pump *self, float percent);
 static void VP37_mapTrimKnots(float percent, uint32_t *lower, float *weight);
+static float VP37_releaseTrimAt(const VP37Pump *self, float percent);
+static float VP37_releaseTrimFeed(const VP37Pump *self, float percent);
 
 static bool HAL_RAM_FUNC(VP37_upperHoldingSettled)(const VP37Pump *self) {
   return self->pid.upperHoldingActive &&
@@ -296,15 +298,20 @@ float VP37_feedForward(VP37Pump *self, int32_t position) {
             map[VP37_FF_KNOTS - 1U][VP37_FF_COL_MOTION])) -
           (self->feedforward.fallBlend * self->feedforward.motionBoostDown);
       self->feedforward.mapTrimApplied = VP37_mapTrimAt(self, percent);
+      self->feedforward.releaseTrimApplied =
+          VP37_releaseTrimFeed(self, percent);
       return (holding * VP37_PWM_FF_HARDWARE_GAIN) +
-             self->feedforward.mapTrimApplied + self->feedforward.motion;
+             self->feedforward.mapTrimApplied +
+             self->feedforward.releaseTrimApplied + self->feedforward.motion;
     }
   }
   self->feedforward.motion = 0.0f;
   self->feedforward.mapTrimApplied = VP37_mapTrimAt(self, 100.0f);
+  self->feedforward.releaseTrimApplied = VP37_releaseTrimFeed(self, 100.0f);
   return (map[VP37_FF_KNOTS - 1U][VP37_FF_COL_PWM] *
           VP37_PWM_FF_HARDWARE_GAIN) +
-         self->feedforward.mapTrimApplied;
+         self->feedforward.mapTrimApplied +
+         self->feedforward.releaseTrimApplied;
 }
 
 float VP37_computePositiveCorrectionLimit(float fuelTempC,
@@ -650,6 +657,178 @@ static void VP37_mapTrimKnots(float percent, uint32_t *lower, float *weight) {
   *lower = index;
 }
 
+/**
+ * @brief Whether the release trim learns and applies in the present profile.
+ * @note The learned map trim and both research profiles keep their own
+ * holding laws, so the release trim stays out of them.
+ */
+static bool VP37_releaseTrimActive(const VP37Pump *self) {
+  return !self->feedforward.mapTrimEnabled && !self->pid.septemberReference &&
+         !self->pid.fullRangePrototype;
+}
+
+/** @brief Holding correction kept across rest, interpolated between knots. */
+static float VP37_releaseTrimAt(const VP37Pump *self, float percent) {
+  float trim = 0.0f;
+  if (VP37_releaseTrimActive(self)) {
+    uint32_t lower = 0U;
+    float weight = 0.0f;
+    VP37_mapTrimKnots(percent, &lower, &weight);
+    const uint32_t upper =
+        ((lower + 1U) < VP37_MAP_TRIM_KNOTS) ? (lower + 1U) : lower;
+    trim = (self->feedforward.releaseTrim[lower] * (1.0f - weight)) +
+           (self->feedforward.releaseTrim[upper] * weight);
+  }
+  return trim;
+}
+
+/**
+ * @brief Release trim the feedforward adds at @p percent.
+ * @note During the approach from rest to a standing target the trim follows
+ * the position, which shapes that approach. Its end, the first settled hold
+ * or a target that does not stand, hands the trim to the integral, so later
+ * moves, the descent to rest above all, carry the whole holding correction
+ * the way the integral does instead of losing the trim below the knots that
+ * learned it or adding its slope to a tracked demand.
+ */
+static float VP37_releaseTrimFeed(const VP37Pump *self, float percent) {
+  float trim = 0.0f;
+  if (!VP37_releaseTrimActive(self)) {
+    trim = 0.0f;
+  } else if (self->feedforward.releaseTrimHandedOver) {
+    trim = self->feedforward.releaseTrimRemainder;
+  } else {
+    trim = VP37_releaseTrimAt(self, percent);
+  }
+  return trim;
+}
+
+/**
+ * @brief Move the trim of this step into the integral, keeping the drive.
+ * @return Status of the integral shift.
+ * @note Runs right after this step's correction, the only place the
+ * controller accepts a shift. The feedforward of this step drops by what the
+ * integral took, so the command stays the same; a part beyond the integral
+ * limits stays in the feedforward as a constant. A saturated correction
+ * waits for a later step, because its output would not follow the integral.
+ */
+static hal_status_t VP37_handOverReleaseTrim(VP37Pump *self) {
+  if (self->pid.terms.saturated_high || self->pid.terms.saturated_low) {
+    return HAL_OK;
+  }
+  const float trim = self->feedforward.releaseTrimApplied;
+  float applied = 0.0f;
+  if (trim != 0.0f) {
+    const hal_status_t status = hal_pid_controller_shift_integral_ex(
+        self->pid.controller, trim, &applied, &self->pid.terms);
+    if (status != HAL_OK) {
+      return status;
+    }
+  }
+  self->feedforward.pwm -= applied;
+  self->feedforward.releaseTrimRemainder = trim - applied;
+  self->feedforward.releaseTrimApplied = trim - applied;
+  self->feedforward.releaseTrimHandedOver = true;
+  self->feedforward.releaseTrimHandoverPending = false;
+  return HAL_OK;
+}
+
+/**
+ * @brief Move one release-trim knot, bounded by the integral authority there.
+ * @param self VP37 controller instance to update.
+ * @param knot Knot index below VP37_MAP_TRIM_KNOTS.
+ * @param step Change in nominal PWM.
+ */
+static void VP37_moveReleaseTrimKnot(VP37Pump *self, uint32_t knot,
+                                     float step) {
+  const uint32_t spans = VP37_MAP_TRIM_KNOTS - 1U;
+  const float knotPercent = (float)knot * (100.0f / (float)spans);
+  float limit = VP37_strokeTaper(&VP37_INTEGRAL_LIMIT_MAP[0U][0U],
+                                 VP37_STROKE_TAPER_KNOTS, knotPercent);
+  if (self->pid.integralOverride > 0.0f) {
+    limit = fminf(limit, self->pid.integralOverride);
+  }
+  self->feedforward.releaseTrim[knot] =
+      hal_constrain(self->feedforward.releaseTrim[knot] + step, -limit, limit);
+}
+
+/**
+ * @brief Move the knots around the recorded hold part of the way towards it.
+ * @param self VP37 controller instance to update.
+ * @note The drive reads the knots only during the approach from rest, so this
+ * runs once the trim has moved into the integral, or at rest.
+ */
+static void VP37_learnReleaseTrimHold(VP37Pump *self) {
+  if (self->feedforward.releaseTrimHoldValid && VP37_releaseTrimActive(self)) {
+    const float percent = self->feedforward.releaseTrimHoldPercent;
+    uint32_t lower = 0U;
+    float weight = 0.0f;
+    VP37_mapTrimKnots(percent, &lower, &weight);
+    // Both knots take the same step, so the trim at the hold moves by exactly
+    // that step unless a bound stops a knot.
+    const float step =
+        VP37_RELEASE_TRIM_LEARN_RATE * (self->feedforward.releaseTrimHoldPwm -
+                                        VP37_releaseTrimAt(self, percent));
+    VP37_moveReleaseTrimKnot(self, lower, step);
+    if ((lower + 1U) < VP37_MAP_TRIM_KNOTS) {
+      VP37_moveReleaseTrimKnot(self, lower + 1U, step);
+    }
+    self->feedforward.releaseTrimCommits++;
+  }
+  self->feedforward.releaseTrimHoldValid = false;
+}
+
+void VP37_noteReleaseTrimHold(VP37Pump *self, bool targetStanding,
+                              bool targetSettled, float dt) {
+  const bool active = VP37_releaseTrimActive(self);
+  if (active && !targetStanding && !self->feedforward.releaseTrimHandedOver) {
+    // A tracked or falling target ends the approach from rest. Following the
+    // position past it, the trim would add its slope between the knots to
+    // every move, and the integral would carry the difference on.
+    self->feedforward.releaseTrimHandoverPending = true;
+  }
+  if (!targetSettled || !active) {
+    if (self->feedforward.releaseTrimHandedOver) {
+      // The hold has ended and the drive no longer reads the knots, so it
+      // teaches its own knots now. Waiting for rest kept only the last hold:
+      // a step from rest to a level the drive had passed through then still
+      // started without that level's correction.
+      VP37_learnReleaseTrimHold(self);
+    }
+    self->feedforward.releaseTrimSettledS = 0.0f;
+    return;
+  }
+  self->feedforward.releaseTrimSettledS += dt;
+  // A clipped command or a held floor does not show what the hold needs.
+  const bool free = !self->output.pwmLimited && !self->pid.saturatedHigh &&
+                    !self->pid.softFloorActive;
+  const float held =
+      self->feedforward.releaseTrimApplied + self->pid.terms.integral;
+  if ((self->feedforward.releaseTrimSettledS >= VP37_RELEASE_TRIM_SETTLE_S) &&
+      free && isfinite(held)) {
+    self->feedforward.releaseTrimHoldPercent =
+        VP37_strokePercent(self, (float)self->demand.desired);
+    self->feedforward.releaseTrimHoldPwm = held;
+    self->feedforward.releaseTrimHoldValid = true;
+    if (!self->feedforward.releaseTrimHandedOver) {
+      self->feedforward.releaseTrimHandoverPending = true;
+    }
+  }
+}
+
+void VP37_restoreReleaseTrim(VP37Pump *self) {
+  self->feedforward.releaseTrimHandoverPending = false;
+  self->feedforward.releaseTrimHandedOver = false;
+  self->feedforward.releaseTrimRemainder = 0.0f;
+}
+
+void VP37_commitReleaseTrim(VP37Pump *self) {
+  self->feedforward.releaseTrimSettledS = 0.0f;
+  self->feedforward.releaseTrimApplied = 0.0f;
+  VP37_restoreReleaseTrim(self);
+  VP37_learnReleaseTrimHold(self);
+}
+
 void VP37_resetSlowDamping(VP37Pump *self) {
   self->pid.integralInput = 0.0f;
   self->pid.referenceKp = self->pid.kp;
@@ -857,6 +1036,9 @@ hal_status_t VP37_stepDampedCorrection(VP37Pump *self, float dt, float deadband,
           (self->pid.upperHoldingExtraKp == previous)) {
         status = VP37_shiftUpperHoldingBias(self);
       }
+    }
+    if ((status == HAL_OK) && self->feedforward.releaseTrimHandoverPending) {
+      status = VP37_handOverReleaseTrim(self);
     }
     extra += (self->pid.upperHoldingExtraKp - previous) * error;
     self->pid.referenceKp += self->pid.upperHoldingExtraKp;

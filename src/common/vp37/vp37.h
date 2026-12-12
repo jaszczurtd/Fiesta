@@ -22,6 +22,19 @@ extern "C" {
  */
 #define VP37_POSITION_NONE INT32_MIN
 
+/**
+ * @brief Units of the calibrated stroke [stroke units].
+ *
+ * The controller, its settings and every position interface work on this
+ * axis: 0 at the rest stop and VP37_STROKE_UNITS at the top the calibration
+ * found. The reading of the Adjustometer, on the sensor's own scale, is turned
+ * into it as it arrives (VP37Feedback::sensorPosition to
+ * VP37Feedback::position), so a pump with another sensor scale keeps the same
+ * settings. The value matches the stroke the earlier settings were tuned on,
+ * about 8190 sensor units, so they carried over unchanged.
+ */
+#define VP37_STROKE_UNITS 8192
+
 typedef enum {
   VP37_CAL_SOURCE_NONE = 0,
   VP37_CAL_SOURCE_MEASURED,
@@ -39,9 +52,11 @@ typedef enum {
 
 /** @brief Adjustometer position feedback and the calibrated range.
  *
- * Positions are the Adjustometer baseline minus its filtered frequency [Hz]:
- * positive as the actuator lifts, negative when the frequency lies above a
- * baseline taken at a colder or lower rest. */
+ * Two scales meet here. The sensor scale is what the Adjustometer reports:
+ * its baseline minus its filtered value, rising as the actuator lifts and
+ * signed around an arbitrary zero. The calibration measures the ends of the
+ * stroke on it. Everything after that works in stroke units
+ * (VP37_STROKE_UNITS): position, adjustMin and adjustMax. */
 typedef struct {
   /* Narrow fields first and together: the snapshot copies this struct four
    * times in the bench image, so padding costs RAM. */
@@ -49,35 +64,34 @@ typedef struct {
   bool positionValid;      /**< position holds a reading: one came without
                               signal loss or a pending baseline. */
   bool calibrationFtValid; /**< Every reading of both calibration windows had a
-                              working fuel sensor; without it the limits keep
-                              the calibrated values. */
+                              working fuel sensor. */
   bool fresh; /**< A new sample arrived since the previous cycle. */
   int16_t calibrationFtDeciC; /**< Reference fuel temperature [0.1 C]: mean of
                                  the readings of the accepted MIN and MAX
                                  windows. */
-  int16_t limitCorrectionMin; /**< Fuel-temperature correction applied to the
-                                 bottom of the stroke [Hz]. */
-  int16_t limitCorrectionMax; /**< The same for the top [Hz]. */
   uint16_t ageUs;             /**< Age of the newest sample when the
                                  adjustometer published it. */
-  int32_t position;           /**< Newest quantity position [Hz]. */
-  int32_t
-      calibratedMin; /**< Installed bottom at the calibration temperature. */
-  int32_t calibratedMax; /**< Installed top at the calibration temperature. */
+  int32_t position; /**< Newest quantity position [stroke units]; 0 without a
+                       calibrated stroke. */
+  int32_t sensorPosition; /**< The same reading on the sensor scale. */
+  int32_t calibratedMin;  /**< Installed bottom of the stroke [sensor units]. */
+  int32_t calibratedMax;  /**< Installed top of the stroke [sensor units]. */
   VP37CalibrationSource calibrationSource;
   int32_t referenceRestHz;     /**< Reference resting frequency [Hz]. */
   int32_t referenceTopHz;      /**< Reference top frequency [Hz]. */
   int16_t referenceFtDeciC;    /**< Temperature of those frequencies [0.1 C]. */
   bool calibrationInterrupted; /**< The last guarded calibration stopped on
-                                  its interlock or an invalid reading, before
-                                  its windows could qualify an axis. */
-  int32_t adjustMin;    /**< Bottom of the stroke in effect: calibratedMin plus
-                           limitCorrectionMin. */
-  int32_t adjustMiddle; /**< Middle of the stroke in effect. */
-  int32_t adjustMax;    /**< Top of the stroke in effect: calibratedMax plus
-                           limitCorrectionMax. */
+                                  its permission check or an invalid reading,
+                                  before its windows could qualify an axis. */
+  int32_t adjustMin;           /**< Bottom of the stroke [stroke units]: 0. */
+  int32_t adjustMax;           /**< Top of the stroke [stroke units]:
+                                  VP37_STROKE_UNITS once calibrated, 0 before. */
   uint32_t commLostSince;  /**< hal_millis() when the adjustometer went quiet,
                               0 while it answers. */
+  uint32_t acceptedUs;     /**< hal_micros() at the end of the last read that
+                              returned a frame; the communication cutoff runs
+                              from it. */
+  bool acceptedValid;      /**< acceptedUs holds a read. */
   uint8_t lastStatus;      /**< Status byte of the last adjustometer frame. */
   uint8_t retries;         /**< Retries the last adjustometer read needed. */
   bool commFailed;         /**< Adjustometer silent for longer than allowed. */
@@ -88,13 +102,17 @@ typedef struct {
   hal_status_t readStatus; /**< Result of the last adjustometer read. */
   uint32_t readUs;         /**< Duration of the last adjustometer read. */
   float fuelTempC;         /**< Fuel temperature from the last good frame. */
-  float fuelTempFilteredC; /**< Fuel temperature the limit correction follows,
-                              low-passed with VP37_LIMIT_FT_FILTER_TAU_S [C];
-                              starts at the calibration reference. */
-  float supplyVolts;       /**< Supply measured by the Adjustometer [V]. */
+  float supplyVolts;       /**< Supply measured by the Adjustometer, for
+                                diagnostics only [V]. */
   uint32_t readCount;      /**< Good frames since start, wrapping; the board
                                 publishes temperature and supply when it
                                 changes. */
+  uint32_t fuelTempFaultSinceMs; /**< hal_millis() of the first good frame of
+                                    the present run of fuel sensor faults;
+                                    valid while the newest frame reports one. */
+  bool fuelTempFaultRun; /**< The newest good frame reported a fuel sensor
+                              fault. VP37_init() leaves it, so a run goes on
+                              across a restart of the pump. */
 } VP37Feedback;
 
 /** @brief Source-independent requested position and its shared motion ramp. */
@@ -107,20 +125,17 @@ typedef struct {
                                always one VP37_physicalLimitValid() accepts. */
   float topArrivalDecel;    /**< Brake of every rising ramp into the top of
                                the range [% of travel/s^2]; 0 = off. */
-  int32_t target;  /**< Position target [Hz]; meaningful once targetValid. */
-  int32_t desired; /**< Ramped target sent to the PID [Hz]; meaningful once
-                      desiredValid. */
-  float desiredPosition; /**< Fractional ramp state [Hz]. */
+  int32_t target;           /**< Position target [stroke units]; meaningful once
+                               targetValid. */
+  int32_t desired;          /**< Ramped target sent to the PID [stroke units];
+                               meaningful once desiredValid. */
+  float desiredPosition;    /**< Fractional ramp state [stroke units]. */
   uint32_t targetChangedMs;
   bool targetMoving; /**< The last target change came within
                         VP37_TARGET_STABLE_MS of the one before it. */
   bool atRest;       /**< Zero demand after slew: PWM off, PID state cleared. */
   bool targetValid;  /**< A demand has been accepted since start. */
   bool desiredValid; /**< The ramp has a position to start from. */
-  bool countsDemand; /**< The last demand came in counts: moving limits keep
-                        its counts, not its percent. */
-  bool normalizedDemand; /**< Keep the requested share of the full stroke. */
-  uint16_t normalizedRequest; /**< Last demand on the 0..4096 scale. */
 } VP37Demand;
 
 /** @brief Holding command from the map, the motion terms and the learned
@@ -143,6 +158,32 @@ typedef struct {
   float mapTrimApplied;      /**< Trim added to the feedforward this step. */
   bool mapTrimEnabled;       /**< Learning and application switch. */
   uint32_t mapTrimTransfers; /**< Integral-to-trim transfers so far. */
+  float releaseTrim[VP37_MAP_TRIM_KNOTS]; /**< Holding correction kept across
+                                             the release at rest, per position
+                                             knot, nominal PWM. */
+  float releaseTrimApplied;     /**< Release trim added to the feedforward this
+                                   step, nominal PWM. */
+  float releaseTrimHoldPercent; /**< Demand of the last settled hold [% of
+                                   stroke]. */
+  float releaseTrimHoldPwm;     /**< Release trim plus integral at that hold,
+                                   nominal PWM. */
+  float releaseTrimSettledS;    /**< Time the present target has been settled
+                                   [s]. */
+  bool releaseTrimHoldValid;    /**< A settled hold waits to be learned, at its
+                                   end once the trim has moved into the
+                                   integral, otherwise at the release. */
+  uint32_t releaseTrimCommits;  /**< Holds committed into the trim so far. */
+  /** The end of the approach asks the next step to move the trim into the
+   * integral. */
+  bool releaseTrimHandoverPending;
+  bool releaseTrimHandedOver; /**< The end of the approach from rest, the
+                                 first settled hold or a target that does not
+                                 stand, moved the trim into the integral; the
+                                 trim follows the position again only after
+                                 the next rest or a reset of the correction. */
+  float releaseTrimRemainder; /**< Part of that trim the integral did not
+                                 take, added unchanged until rest, nominal
+                                 PWM. */
 } VP37Feedforward;
 
 /** @brief Descent assistance runs once for each new position demand. */
@@ -258,23 +299,25 @@ typedef struct {
 
 /** @name Supply plausibility faults
  * Bits of VP37Supply::faults and VP37Status::supplyFaults. The ECU divider
- * measures the power stage rail; the Adjustometer measures it behind the diode
- * that feeds its board, so it reads less by the diode drop. Each bit names the
- * reading the other one contradicts. They only report: none of them changes
- * the drive.
+ * measures the power stage rail and alone scales the command; the Adjustometer
+ * measures it behind the diode that feeds its board, so it reads less by the
+ * diode drop. Each bit names the reading the other one contradicts. They only
+ * report: none of them changes the drive.
  * @{ */
 /** The ECU reading is outside its 5..17 V range while the Adjustometer
- * reports a valid rail; the Adjustometer reading scales the command. */
+ * reports a valid rail. */
 #define VP37_SUPPLY_FAULT_LOCAL (1U << 0)
 /** The ECU reading is above 17 V and the Adjustometer reads above
  * ADJ_VOLTAGE_MAX_TV: the rail itself is too high. An Adjustometer reading
  * below its range confirms nothing. */
 #define VP37_SUPPLY_FAULT_OVERVOLTAGE (1U << 1)
 /** The Adjustometer flags its reading outside ADJ_VOLTAGE_MIN_TV..
- * ADJ_VOLTAGE_MAX_TV while the ECU, with the learned scale, sees the rail
- * between ADJ_VOLTAGE_MIN_TV and VP37_MAX_EXPECTED_SUPPLY_VOLTAGE and more
- * than VP37_SUPPLY_COMPARE_MARGIN_TV away from that reading. */
+ * ADJ_VOLTAGE_MAX_TV while the ECU sees the rail between ADJ_VOLTAGE_MIN_TV and
+ * VP37_MAX_EXPECTED_SUPPLY_VOLTAGE and more than VP37_SUPPLY_COMPARE_MARGIN_TV
+ * away from that reading. */
 #define VP37_SUPPLY_FAULT_ADJUSTOMETER (1U << 2)
+/** Number of supply fault bits; bit i is (1U << i). */
+#define VP37_SUPPLY_FAULT_COUNT 3U
 /** All supply fault bits. */
 #define VP37_SUPPLY_FAULT_MASK                                                 \
   (VP37_SUPPLY_FAULT_LOCAL | VP37_SUPPLY_FAULT_OVERVOLTAGE |                   \
@@ -284,8 +327,8 @@ typedef struct {
 /** @brief Supply-voltage multiplier and the sources it is fused from. */
 typedef struct {
   bool cycleEnabled; /**< Full-period supply mean from the shunt
-                               capture scales the command; the local ADC is
-                               the fallback. Bench switch V0/V1. */
+                               capture scales the command; the local ADC
+                               snapshot is the fallback. Bench switch V0/V1. */
   bool cycleUsed;
   bool cycleValid;
   float cycleVolts;
@@ -298,18 +341,19 @@ typedef struct {
       predictionVolts; /**< Bounded lead added only to the voltage scale [V]. */
   bool predictionReady; /**< A previous supply window is available. */
   float correction;
-  float inputVolts; /**< Measured, calibrated voltage before prediction. */
+  float inputVolts; /**< ECU reading before prediction [V]. */
   float heldVolts;  /**< Predicted or fallback-filtered voltage used by PWM. */
   bool ready;       /**< Compensation voltage has been initialized. */
   bool frozen;      /**< Bench V2: hold the scale, open the supply loop. */
-  float lastVolts;
-  float localVolts;         /**< Unfiltered local ECU ADC voltage. */
-  float previousLocalVolts; /**< Previous local ADC sample. */
-  float localScale;         /**< Slow local-to-Adjustometer calibration. */
-  bool localReady;          /**< Local ADC source has a previous sample. */
-  bool overRange;           /**< Local reading above the calibrated range. */
-  uint8_t faults; /**< VP37_SUPPLY_FAULT_* bits of the latest comparison;
-                       the historical research law compares nothing. */
+  float localVolts; /**< Unfiltered local ECU ADC voltage. */
+  bool overRange;   /**< Local reading above the normal range. */
+  uint8_t faults;   /**< VP37_SUPPLY_FAULT_* bits of the latest comparison. */
+  uint32_t faultSinceMs[VP37_SUPPLY_FAULT_COUNT]; /**< hal_millis() of the
+                       first comparison of the present run of each fault bit;
+                       valid while the bit is set. */
+  uint8_t faultRuns; /**< Fault bits the latest comparison reported. Unlike
+                          @c faults, VP37_init() leaves them, so a run goes on
+                          across a restart of the pump. */
 } VP37Supply;
 
 /** @brief Thermal multiplier: the fuel-temperature model, the measured drive
@@ -398,7 +442,6 @@ typedef struct {
 typedef struct {
   uint32_t writtenUs; /**< Local timestamp immediately before the PWM write. */
   float nominalPwm;   /**< FF+position PID, excluding current correction. */
-  float voltageScale; /**< Local ADC calibration used by this command. */
   int32_t pwm; /**< Delivered duty including every correction and clamp. */
   bool driveSettled; /**< Quiet command, position and rail before this write. */
 } VP37CurrentCommand;
@@ -455,10 +498,11 @@ typedef struct {
   void (*writeQuantityPwm)(int32_t command);
   /** Write the timing actuator command, 0..VP37_PWM_RESOLUTION. */
   void (*writeTimingPwm)(int32_t command);
-  /** Switch the drive enable output. */
-  void (*setDriveEnabled)(bool enabled);
-  /** Read the drive enable output back. */
-  bool (*driveEnabled)(void);
+  /** Open or close the pump's stop valve (N109-like fuel cut-off): true
+   * lets the pump deliver fuel, false cuts it off. */
+  void (*setStopValveOpen)(bool open);
+  /** Read the stop valve output back; true while it is commanded open. */
+  bool (*stopValveOpen)(void);
   /** Write the register address @p reg to the Adjustometer and read @p len
    * bytes back in one bus transaction; HAL_OK or the bus error. */
   hal_status_t (*adjustometerTransfer)(uint8_t reg, uint8_t *data, size_t len);
@@ -483,7 +527,10 @@ enum {
   VP37_STATUS_WORD_POSITION,
   VP37_STATUS_WORD_POSITION_MIN,
   VP37_STATUS_WORD_POSITION_MAX,
-  VP37_STATUS_WORDS
+  VP37_STATUS_WORD_FUEL_TEMP_FAULT_SINCE,
+  VP37_STATUS_WORD_SUPPLY_FAULT_SINCE, /* one word per supply fault bit */
+  VP37_STATUS_WORDS =
+      VP37_STATUS_WORD_SUPPLY_FAULT_SINCE + (int)VP37_SUPPLY_FAULT_COUNT
 };
 
 /** @brief What every build reads of a pump from another core. */
@@ -495,7 +542,15 @@ typedef struct {
                              comparison; held while the pump is stopped. */
   uint32_t readCount;   /**< Good Adjustometer frames so far. */
   float fuelTempC;      /**< Fuel temperature of the newest good frame [C]. */
-  float supplyVolts;    /**< Supply of the newest good frame [V]. */
+  float supplyVolts;    /**< Adjustometer supply of the newest good frame,
+                             for diagnostics only [V]. */
+  uint32_t fuelTempFaultSinceMs; /**< hal_millis() when the present run of
+                                    fuelTempFault began; valid while it is
+                                    set. */
+  uint32_t supplyFaultSinceMs[VP37_SUPPLY_FAULT_COUNT]; /**< hal_millis() when
+                             the present run of supply fault bit i began, as
+                             the control core counted it over every
+                             comparison; valid while the bit is set. */
 } VP37Status;
 
 /** @brief Phase lock of the control grid to the latch of the quantity PWM. */
@@ -619,6 +674,9 @@ typedef struct {
   bool pidStarted;
   uint32_t pidLastUs;
   uint32_t pidDtUs;
+  uint32_t monitorLastMs; /**< Latest VP37_monitorAdjustometer() read
+                               [ms, hal_millis()]. */
+  bool monitorStarted;    /**< monitorLastMs holds a read. */
   VP37Feedback feedback;
   VP37Demand demand;
   VP37Feedforward feedforward;
@@ -648,7 +706,7 @@ typedef struct {
       pwm;             /**< Target, slewed target, feedback and PWM. */
   float motionFF;      /**< Upward-motion component included in feedforward. */
   float ff, low, high; /**< Feedforward and effective correction limits. */
-  float volts;         /**< Latest measured supply voltage (V). */
+  float volts;         /**< Adjustometer supply reading, diagnostic (V). */
   float localVolts;    /**< Simultaneous local ECU ADC supply voltage (V). */
   float compensationInputVolts; /**< Fused voltage before hysteresis (V). */
   float compensationVolts;      /**< Supply voltage used for PWM scaling (V). */
@@ -854,7 +912,8 @@ typedef enum {
   VP37_INIT_CALIBRATION_FAILED, /**< The windows ran but qualified no axis. */
   VP37_INIT_OUTPUT_UNAVAILABLE, /**< No board services or no drive outputs. */
   VP37_INIT_CALIBRATION_INTERRUPTED /**< A guarded calibration stopped on its
-                                       interlock or an invalid reading. */
+                                       permission check or an invalid
+                                       reading. */
 } VP37InitStatus;
 
 /**
@@ -866,7 +925,7 @@ const char *VP37_initStatusName(VP37InitStatus status);
 /**
  * @brief Install the board services of one pump.
  * @param self Pump that is not running.
- * @param callbacks Table with at least the two PWM writes, both enable
+ * @param callbacks Table with at least the two PWM writes, both stop-valve
  * functions and the Adjustometer transfer; it is copied, and missing optional
  * entries get defaults.
  * @return HAL_OK, HAL_EINVAL for NULL or a missing required entry, HAL_ESTATE
@@ -925,8 +984,15 @@ typedef struct VP37CalibrationReference VP37CalibrationReference;
 typedef struct {
   hal_status_t (*load)(VP37CalibrationReference *reference);
   hal_status_t (*save)(const VP37CalibrationReference *reference);
-  /** @brief True when an active sweep and flash write are safe. */
-  bool (*allowed)(void);
+  /** @brief True when calibration may drive the actuator and write the
+   * flash record. Asked before the attempt and on every sample while the
+   * command is above zero; a refusal interrupts the attempt. */
+  bool (*calibrationPermitted)(void);
+  /** @brief True: the start closes the stop valve before the calibration,
+   * keeps it closed, and opens it only once an axis qualified; a valve that
+   * does not read back open interrupts the start. False: the start neither
+   * switches nor reads the valve, which stays with the board. */
+  bool closesStopValve;
 } VP37CalibrationStorage;
 
 #if defined(HAL_ENABLE_KV)
@@ -946,15 +1012,29 @@ bool VP37_hasCalibrationInKv(void);
  * @param self Pump configured with VP37_setCallbacks().
  * @param storage Storage and safety services, or NULL for one normal sweep.
  * @return The same startup results as VP37_init(). With @p storage,
- * VP37_INIT_CALIBRATION_INTERRUPTED means that its interlock, the drive or an
- * invalid reading stopped the calibration; VP37_INIT_CALIBRATION_FAILED means
+ * VP37_INIT_CALIBRATION_INTERRUPTED means that its calibrationPermitted()
+ * refused, a stop valve the call switches did not open afterwards, the drive
+ * was forbidden or a reading was invalid; VP37_INIT_CALIBRATION_FAILED means
  * that the windows ran without qualifying an axis.
- * @note Call before allowing other cores to control the pump or read its
+ * @note Without @p storage, or with its closesStopValve set, the call closes
+ * the stop valve first and keeps it closed for the whole calibration, so the
+ * pump delivers no fuel while the sweeps move the actuator; it opens the
+ * valve only after an axis qualifies. Otherwise it leaves the valve alone.
+ * Call before allowing other cores to control the pump or read its
  * calibration trace. The storage object is used only during this call. A
  * pump that failed to start may call it again.
  */
 VP37InitStatus VP37_initWithCalibration(VP37Pump *self,
                                         const VP37CalibrationStorage *storage);
+
+/**
+ * @brief Read fresh feedback and recheck the supply, baseline and board
+ * permission before restoring fuel delivery.
+ * @param self Pump exclusively owned by the caller, with its callbacks set.
+ * @param baselineHz Baseline from before the calibration handover or pause.
+ * @return True only when the axis and drive still qualify.
+ */
+bool VP37_checkDriveHandover(VP37Pump *self, uint32_t baselineHz);
 
 /**
  * @brief Reduce the newest completed scan block and publish the observation.
@@ -989,6 +1069,31 @@ void VP37_showCurrentPulse(const VP37Snapshot *snapshot);
 void VP37_process(VP37Pump *self);
 
 /**
+ * @brief Read the Adjustometer of a pump that is not controlled.
+ *
+ * A pump not started yet, stopped, or whose calibration failed still reads one
+ * frame every VP37_ADJ_MONITOR_PERIOD_MS and publishes it: the fuel
+ * temperature and the supply stay current, and the Adjustometer sees its host
+ * whenever the bus works, also while its frames are rejected for control.
+ * The same pass reads the ECU supply divider into supply.localVolts, which
+ * the telemetry reports as Vl.
+ * @param self Pump; NULL, an initialized pump or one without board services
+ *        does nothing.
+ * @note Only the core that owns the pump calls it. VP37_process() calls it
+ *       for a pump that is not initialized; core 0 calls it while it holds the
+ *       pump between calibration attempts.
+ */
+void VP37_monitorAdjustometer(VP37Pump *self);
+
+/** @brief Whether the supply allows a start-up calibration step.
+ * @return True while the ECU supply reading lies from ADJ_VOLTAGE_MIN_TV up to
+ * the overvoltage level (17 V). The Adjustometer's voltage flag has no say.
+ * @note Reads the ECU supply divider once; any core that owns the pump may
+ * call it. The ECU start waits on it before it repeats a calibration that
+ * ended with the supply out of this range. */
+bool VP37_calibrationSupplyValid(void);
+
+/**
  * @brief Tell whether the next control step is due within a margin.
  * @param self Pump; NULL is never due.
  * @param nowUs hal_micros() of the check.
@@ -1001,16 +1106,16 @@ bool VP37_controlDueWithin(const VP37Pump *self, uint32_t nowUs,
                            uint32_t marginUs);
 
 /**
- * @brief Enable or disable the VP37 output stage.
+ * @brief Open or close the pump's stop valve.
  * @param self VP37 controller instance issuing the command.
- * @param enable True to enable the actuator path, false to disable it.
- * @note This is a project-local run/enable output and is only loosely
- * comparable to the OEM N109 stop-solenoid path.
+ * @param open True lets the pump deliver fuel, false cuts the fuel off.
+ * @note The valve plays the part of the OEM N109 stop solenoid. It does not
+ * switch the actuator supply.
  */
-void VP37_enableVP37(VP37Pump *self, bool enable);
+void VP37_setStopValveOpen(VP37Pump *self, bool open);
 
-/** @brief Latch control off and remove PWM. Non-NULL self; restart requires
- * initialization. */
+/** @brief Latch control off, remove PWM and close the stop valve. Non-NULL
+ * self; restart requires initialization. */
 void VP37_stop(VP37Pump *self);
 
 /** @brief Whether the pump runs with a calibrated stroke and can take a
@@ -1025,12 +1130,11 @@ bool VP37_isReady(const VP37Pump *self);
 void VP37_printEvents(VP37Pump *self);
 
 /**
- * @brief Read back the current VP37 enable output state.
- * @return True when VP37 output is enabled, otherwise false.
- * @note The signal is project-local and should not be treated as a literal N109
- * alias.
+ * @brief Read the stop valve output back.
+ * @return True while the valve is commanded open; false when it is closed or
+ * the pump has no board services.
  */
-bool VP37_isVP37Enabled(VP37Pump *self);
+bool VP37_isStopValveOpen(VP37Pump *self);
 
 #if VP37_TELEMETRY_ENABLED
 /**
@@ -1062,40 +1166,35 @@ void VP37_setInjectionTiming(VP37Pump *self, int32_t angle);
  * @return HAL_OK on acceptance, HAL_ESTATE before calibration, or HAL_EINVAL
  * for NULL/non-finite input. A non-finite value requests zero when calibrated.
  * @note This is the unit engine control works in: the percentage is mapped
- * onto the usable part of the stroke in effect, so the same number means the
- * same position whatever the calibration produced. When the limits follow the
- * fuel temperature (VP37_LIMIT_FT_CORRECTION_ENABLED), each step maps the
- * stored percentage again, without restarting the settle time of the demand.
- * Every source then shares one ramp, feedforward, PID and set of limits.
+ * onto the usable part of the stroke, so the same number means the same
+ * position whatever the calibration produced. Every source then shares one
+ * ramp, feedforward, PID and set of limits.
  * Analog sensor conditioning belongs to the sensor layer. Call on the control
  * core. Zero follows the shared descent and release policy.
  */
 hal_status_t VP37_setPositionDemandPercentage(VP37Pump *self, float percent);
 
 /**
- * @brief Set the quantity actuator's position in raw feedback counts.
+ * @brief Set the quantity actuator's position in stroke units.
  * @param self Controller instance; NULL returns HAL_EINVAL.
- * @param value Position in feedback counts, clamped to the range in effect
- * between VP37_getPositionDemandMinValue() and
- * VP37_getPositionDemandMaxValue().
+ * @param value Position [stroke units], clamped to the range between
+ * VP37_getPositionDemandMinValue() and VP37_getPositionDemandMaxValue().
  * @return HAL_OK on acceptance, HAL_EINVAL for NULL, or HAL_ESTATE before
  * calibration.
  * @note The unit the position loop itself works in, so a caller addressing a
  * measured or recorded position hits it exactly instead of through a
  * percentage that rounds. Everything past the entry point is shared with
  * VP37_setPositionDemandPercentage(), including the percent the telemetry
- * reports. When the limits follow the fuel temperature, a counts demand keeps
- * its counts: the moving limits only clamp it, and its percent, with the rest
- * decision that reads it, follows from the counts. Zero percent, not the
- * bottom in counts, releases the drive whatever the limits do.
+ * reports. Zero percent, not the bottom in stroke units, releases the drive.
  */
 hal_status_t VP37_setPositionDemandValue(VP37Pump *self, int32_t value);
 
-/** @brief Inclusive scale for the full calibrated stroke. */
-#define VP37_POSITION_NORMALIZED_MAX 4096U
+/** @brief Inclusive scale for the full calibrated stroke: the stroke units. */
+#define VP37_POSITION_NORMALIZED_MAX 8192U
 
 /**
- * @brief Read the latest published actuator position in 0..4096.
+ * @brief Read the latest published actuator position in
+ * 0..VP37_POSITION_NORMALIZED_MAX [stroke units].
  * @return HAL_OK, HAL_EINVAL for a NULL argument, HAL_ESTATE without valid
  * position feedback, or the status of the coherent publication.
  * @note Safe to call from another core.
@@ -1107,18 +1206,20 @@ hal_status_t VP37_readPositionNormalized(const VP37Pump *self, uint16_t *value);
 uint16_t VP37_getPositionDemandLimitNormalized(const VP37Pump *self);
 
 /**
- * @brief Set demand in units of the full 0..4096 calibrated stroke.
- * @return HAL_OK, HAL_EINVAL outside 0..4096 or for a NULL pump, or HAL_ESTATE
- * without an axis. The usual physical demand limit applies.
- * @note Call on the pump owner's core. The demand follows changes to the axis.
+ * @brief Set demand on the full calibrated stroke,
+ * 0..VP37_POSITION_NORMALIZED_MAX [stroke units].
+ * @return HAL_OK, HAL_EINVAL above VP37_POSITION_NORMALIZED_MAX or for a NULL
+ * pump, or HAL_ESTATE without an axis. The usual physical demand limit
+ * applies.
+ * @note Call on the pump owner's core.
  */
 hal_status_t VP37_setPositionDemandNormalized(VP37Pump *self, uint16_t value);
 
 /**
  * @brief Lowest position VP37_setPositionDemandValue() accepts.
  * @param self Controller instance to inspect.
- * @return Bottom of the stroke in effect in feedback counts, which may be
- * negative, or VP37_POSITION_NONE for NULL and before calibration.
+ * @return Bottom of the stroke [stroke units], or VP37_POSITION_NONE for NULL
+ * and before calibration.
  */
 int32_t VP37_getPositionDemandMinValue(const VP37Pump *self);
 
@@ -1126,8 +1227,8 @@ int32_t VP37_getPositionDemandMinValue(const VP37Pump *self);
  * @brief Highest position VP37_setPositionDemandValue() accepts.
  * @param self Controller instance to inspect.
  * @return The physical limit of the stroke (VP37_PHYSICAL_LIMIT_PERCENT of the
- * travel in effect) in feedback counts, or VP37_POSITION_NONE for NULL and
- * before calibration.
+ * travel) [stroke units], or VP37_POSITION_NONE for NULL and before
+ * calibration.
  */
 int32_t VP37_getPositionDemandMaxValue(const VP37Pump *self);
 

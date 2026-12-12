@@ -11,8 +11,10 @@ Check the wiring in [device_tree.json](device_tree.json) and follow the [Adjusto
 procedure](../Adjustometer/README.md) for power and baseline acquisition. Open
 `src/VP37TestBench` and use the [shared build guide](../../doc/BUILDING.md). Pump startup
 checks the reference stored in the stand's flash and can move the actuator
-when it needs a new measurement. See the [common startup
-procedure](../ECU/guides/CONTROL.md#retained-startup-calibration).
+when it needs a new measurement. Unlike the ECU, the stand calibrates
+whatever the pump's stop valve does: the start neither switches nor reads
+the valve, and opens it only once the pump has started. See the [common
+startup procedure](../ECU/guides/CONTROL.md#retained-startup-calibration).
 
 To measure the stroke again, for example after changing the pump, turn the
 potentiometer fully up (95 % of its travel or more) before you power the
@@ -23,7 +25,8 @@ the potentiometer back to rest (5 % or less); only then does the actuator
 follow it.
 
 The potentiometer sets demand within the usable stroke. The screen reports
-actuator position on the common 0-4096 scale. A green display dot confirms incoming Adjustometer frames;
+actuator position in stroke units, 0-8192 over the calibrated stroke, the
+unit the ECU controller works in. A green display dot confirms incoming Adjustometer frames;
 blinking red means frames are missing. This module does not support SerialConfigurator.
 
 ## Hardware and execution
@@ -38,14 +41,15 @@ Adjustometer on the same I²C protocol. The bench adapter
 ([`vp37_bench_adapter.c`](../../src/VP37TestBench/vp37_bench_adapter.c)) provides
 the board services: the two PWM channels written for its inverting drivers
 (`activeLow` true in its `device_tree.json`),
-the drive enable on a plain GPIO instead of the ECU's PCF8574, and the
+the stop valve output on a plain GPIO instead of the ECU's PCF8574, and the
 Adjustometer transfer without a bus mutex, because the bench I²C has one
 user. Like the ECU (through
 [`ecu_hal_config.h`](../../src/ECU/ecu_hal_config.h)), it includes
 [`vp37_hal_config.h`](../../src/common/vp37/vp37_hal_config.h) from its
-`hal_project_config.h`: each I²C phase is bounded to 2 ms, so a hung bus
-cannot hold a control step past the 20 ms feedback cutoff, and the module
-stops the build when the bound is missing. The demand comes from a potentiometer on the auxiliary scan input.
+`hal_project_config.h`: each I²C phase is bounded to 4 ms, so a hung bus,
+together with the HAL's bus recovery after a timeout, cannot hold a control
+step past the 20 ms feedback cutoff, and the module stops the build when the
+bound is missing. The demand comes from a potentiometer on the auxiliary scan input.
 Core 0 runs the timers, the display and debug output; core 1 starts the pump
 and runs `VP37_process()`. The screen redraws a value only when it changes,
 and a corner dot shows the Adjustometer connection the way Clocks shows its

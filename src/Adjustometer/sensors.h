@@ -18,61 +18,56 @@ extern "C" {
 // in miliseconds, print values into serial
 #define DEBUG_UPDATE (250)
 
-#define ADJUSTOMETER_SIGNAL_LOSS_MULTIPLIER 3U
-// Minimum timeout for signal-loss detection.  At the operating range (~37 kHz)
-// the dynamic timeout (period × 3 ≈ 81 µs) is always clamped here.  10 ms gives
-// margin for 32-period capture batches at the operating frequency.
-#define ADJUSTOMETER_SIGNAL_LOSS_MIN_US 10000U
-#define ADJUSTOMETER_SIGNAL_LOSS_MAX_US 200000U
-
 /**
  * @brief Initialize the I2C slave interface and default registers.
  */
 void initI2C(void);
 
 /**
- * @brief Initialize basic GPIO and ADC resources used by the module.
- */
-
-/**
- * @brief Initialize runtime sensor state and hardware period capture.
- * @note This module acts as a project-local G149-like quantity-feedback source
- * for the VP37 control path.
+ * @brief Start the coil excitation and the ADC scan; reset runtime state.
+ * @note This module is a project-local G149-like quantity-feedback source for
+ * the VP37 control path. A failed start is retried by
+ * updateAdjustometerMeasurement().
  */
 void initSensors(void);
 
-/** @brief Drain hardware capture on Core0 before publishing feedback. */
-void updateAdjustometerCapture(void);
+/** @brief Process a finished scan block on Core0 before publishing feedback. */
+void updateAdjustometerMeasurement(void);
 
-/** @brief Read a coherent oscillator window without ADC or USB I/O.
+/** @brief Read a coherent measurement without ADC or USB I/O.
  * @param out Non-NULL destination; errors leave it unchanged.
  * @return HAL_OK, HAL_EINVAL, or HAL_EAGAIN if the producer keeps updating.
+ * @note The frequency-named fields carry the sensor position: rawHz from the
+ * newer half of the window, filteredHz from one actuator drive period, both as
+ * ADJUSTOMETER_RATIO_BASELINE minus the position; baselineHz is the fixed
+ * ADJUSTOMETER_RATIO_BASELINE.
  */
 hal_status_t getAdjustometerFeedback(adjustometer_feedback_t *out);
-/** @brief Read and cache voltage/temperature on their owning auxiliary core. */
+/** @brief Convert and cache the newest voltage/temperature reading on the
+ * auxiliary core; without a new reading nothing changes. */
 void updateAuxiliarySensors(void);
 
 /**
- * @brief Return the current Adjustometer pulse magnitude.
- * @return Current pulse value, clamped to zero on signal loss.
- * @note This is a project-local G149-like raw feedback signal. It is not a
- * literal OEM G149 output and not a calibrated mg/stroke value.
+ * @brief Return the magnitude of the signal's distance from the reference.
+ * @return |signal - ADJUSTOMETER_RATIO_BASELINE|, zero on signal loss.
+ * @note Diagnostic value; it is not a calibrated mg/stroke value.
  */
 int32_t getAdjustometerPulses(void);
 
 /**
- * @brief Return the current filtered oscillator frequency.
- * @return Signal frequency in hertz.
- * @note This is the oscillator-side raw observable behind the project's
- * G149-like quantity-feedback path.
+ * @brief Return the detected ratio across the stroke direction.
+ * @return Counts of the last published window, in the position scale.
+ * @note Diagnostic value: the stroke leaves it nearly unchanged, a winding or
+ * driver fault moves it.
  */
-uint32_t getAdjustometerSignalHz(void);
+int32_t getAdjustometerAcross(void);
 
 /**
- * @brief Return the signed filtered-frequency displacement from baseline.
- * @return signalHz - baselineHz in hertz, without abs() or zero-hold.
+ * @brief Return the excitation amplitude at the coil end.
+ * @return ADC codes of the last published window.
+ * @note Diagnostic value for the plausibility limits.
  */
-int32_t getAdjustometerSignedDeltaHz(void);
+uint32_t getAdjustometerExcitation(void);
 
 /**
  * @brief Return the packed module status bitmask.
@@ -82,9 +77,15 @@ int32_t getAdjustometerSignedDeltaHz(void);
  */
 uint8_t getAdjustometerStatus(void);
 
-/* The two raw readers are static in firmware; the host tests drive their
- * filters directly (TESTABLE_STATIC). */
+/* These are static in firmware; the host tests reach them directly
+ * (TESTABLE_STATIC). */
 #ifdef UNIT_TEST
+/** @brief Excitation outputs A and B; NULL until initSensors() creates them. */
+extern hal_pwm_freq_channel_t excitationA;
+extern hal_pwm_freq_channel_t excitationB;
+
+/** @brief Read both slow inputs for the auxiliary core; no scan may run. */
+void readAuxiliaryInputs(void);
 /**
  * @brief Read the filtered supply voltage in tenths of a volt.
  * @return Raw voltage register value.
@@ -101,18 +102,10 @@ hal_status_t getFuelTemperatureRaw(int16_t *out);
 #endif
 
 /**
- * @brief Return the locked baseline frequency used as the pulse zero point.
- * @return Baseline frequency in hertz.
- * @note This is the zero reference for the project-local G149-like
- * quantity-feedback path.
- */
-uint32_t getBaseline(void);
-
-/**
- * @brief Check whether baseline acquisition and verification are complete.
- * @return True when the Adjustometer is ready for use.
+ * @brief Check whether a first valid measurement window has been published.
+ * @return True from the first valid window on.
  * @note The ECU waits for this state before enabling its N146/G149-like inner
- * loop.
+ * loop. The measurement is absolute, so no rest position is needed for it.
  */
 bool isAdjustometerReady(void);
 

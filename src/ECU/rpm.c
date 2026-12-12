@@ -1,4 +1,5 @@
 #include "rpm.h"
+#include "../common/seqlock.h"
 #include "ecuContext.h"
 #include <hal/gpio/hal_gpio.h>
 #include <hal/system/hal_sync.h>
@@ -6,9 +7,9 @@
 
 #define RPM_MICROS_PER_MINUTE UINT64_C(60000000)
 #define RPM_CAPTURE_MAX_RPM 20000u
-#define RPM_MIN_PERIOD_US                                                      \
-  ((60000000u + (RPM_PULSES_PER_REVOLUTION * RPM_CAPTURE_MAX_RPM) - 1u) /      \
-   (RPM_PULSES_PER_REVOLUTION * RPM_CAPTURE_MAX_RPM))
+#define RPM_MIN_PERIOD_AT(speed)                                               \
+  ((60000000u + (RPM_PULSES_PER_REVOLUTION * (speed)) - 1u) /                  \
+   (RPM_PULSES_PER_REVOLUTION * (speed)))
 #define RPM_AVERAGING_WINDOW_US 25000u
 #define RPM_TIMEOUT_MIN_US 20000u
 #define RPM_TIMEOUT_MAX_US 500000u
@@ -17,6 +18,9 @@ JB_STATIC_ASSERT(RPM_PULSES_PER_REVOLUTION > 0u, "RPM needs a pulse count");
 JB_STATIC_ASSERT((RPM_CAPTURE_SAMPLES > 1u) &&
                      (RPM_CAPTURE_SAMPLES <= UINT8_MAX),
                  "RPM capture index must fit uint8_t");
+JB_STATIC_ASSERT((RPM_OVERSPEED_CONFIRM_PERIODS > 0u) &&
+                     (RPM_OVERSPEED_CONFIRM_PERIODS <= UINT8_MAX),
+                 "RPM overspeed confirmation must fit uint8_t");
 
 static uint32_t RPM_signalTimeout(uint32_t periodUs) {
   // periodUs is below the previous timeout, hence below 500000 us.
@@ -31,26 +35,66 @@ static uint32_t RPM_signalTimeout(uint32_t periodUs) {
 }
 
 #ifdef VP37
-static bool s_calibrationRpmArmed;
-static uint32_t s_lastCalibrationRpmEdgeUs;
-/* RPM_process() sets it once the input has been quiet for the timeout, and
- * every edge clears it. The microsecond clock wraps after 71.6 minutes, and
- * past that the elapsed time alone would read a long silence as a fresh
- * edge. Both writers run on the core of the interrupt. */
-static bool s_calibrationRpmQuiet;
+static bool s_engineTurnArmed;
+static uint32_t s_lastEngineEdgeUs;
+static uint32_t s_edgeSequence;
+/* Set from RPM_init() until the first edge, and by RPM_process() once the
+ * input has been quiet for the timeout; every edge clears it. The
+ * microsecond clock wraps after 71.6 minutes, and past that the elapsed time
+ * alone would read a long silence as a fresh edge. Both writers run on the
+ * core of the interrupt. */
+static bool s_engineQuiet;
+/* Confirmed by the latest accepted edge; see RPM_OVERSPEED_CONFIRM_PERIODS. */
+static bool s_overspeed;
+static bool s_overspeedPending;
+/* Publish the 64-bit deadline in native words. A Hall IRQ on a 32-bit
+ * target must not take the SDK spinlock for a 64-bit atomic operation. */
+static fiesta_seqlock_t s_overspeedLock;
+static uint32_t s_overspeedUntilHigh;
+static uint32_t s_overspeedUntilLow;
 
-bool RPM_calibrationAllowed(void) {
-  bool allowed = false;
-  // Capture is live even before RPM_process() publishes its first value.
-  if (HAL_ATOMIC_LOAD(&s_calibrationRpmArmed, HAL_ATOMIC_ACQUIRE)) {
-    allowed = HAL_ATOMIC_LOAD(&s_calibrationRpmQuiet, HAL_ATOMIC_ACQUIRE);
-    if (!allowed) {
-      const uint32_t edgeUs =
-          HAL_ATOMIC_LOAD(&s_lastCalibrationRpmEdgeUs, HAL_ATOMIC_ACQUIRE);
-      allowed = hal_elapsed_u32(hal_micros(), edgeUs, RPM_TIMEOUT_MAX_US);
-    }
+bool RPM_irqReady(void) {
+  return HAL_ATOMIC_LOAD(&s_engineTurnArmed, HAL_ATOMIC_ACQUIRE);
+}
+
+uint32_t RPM_edgeSequence(void) {
+  return HAL_ATOMIC_LOAD(&s_edgeSequence, HAL_ATOMIC_ACQUIRE);
+}
+
+static bool RPM_overspeedActive(void) {
+  if (!HAL_ATOMIC_LOAD(&s_overspeed, HAL_ATOMIC_ACQUIRE)) {
+    return false;
   }
-  return allowed;
+  const uint32_t sequence = fiestaSeqlockReadBegin(&s_overspeedLock);
+  const uint64_t high =
+      HAL_ATOMIC_LOAD(&s_overspeedUntilHigh, HAL_ATOMIC_RELAXED);
+  const uint32_t low =
+      HAL_ATOMIC_LOAD(&s_overspeedUntilLow, HAL_ATOMIC_RELAXED);
+  /* Only a confirming edge writes the deadline. An overlapping update
+   * itself proves the drive must remain off. */
+  return !fiestaSeqlockReadConsistent(&s_overspeedLock, sequence) ||
+         hal_micros64() < ((high << 32U) | low);
+}
+
+bool RPM_drivePermitted(void) {
+  return RPM_irqReady() && !RPM_overspeedActive();
+}
+
+bool RPM_takeOverspeedReport(void) {
+  const bool pending =
+      HAL_ATOMIC_EXCHANGE(&s_overspeedPending, false, HAL_ATOMIC_ACQ_REL);
+  return pending || RPM_overspeedActive();
+}
+
+bool RPM_isEngineTurning(void) {
+  bool turning = false;
+  // Capture is live even before RPM_process() publishes its first value.
+  if (RPM_irqReady() && !HAL_ATOMIC_LOAD(&s_engineQuiet, HAL_ATOMIC_ACQUIRE)) {
+    const uint32_t edgeUs =
+        HAL_ATOMIC_LOAD(&s_lastEngineEdgeUs, HAL_ATOMIC_ACQUIRE);
+    turning = !hal_elapsed_u32(hal_micros(), edgeUs, RPM_TIMEOUT_MAX_US);
+  }
+  return turning;
 }
 #endif
 
@@ -82,23 +126,65 @@ static void countRPM(void) { RPM_interrupt(getRPMInstance()); }
 void RPM_resetRPMCycle(RPM *self) { self->rpmCycle = false; }
 
 void RPM_interrupt(RPM *self) {
-  const uint32_t now = hal_micros();
 #ifdef VP37
-  HAL_ATOMIC_STORE(&s_lastCalibrationRpmEdgeUs, now, HAL_ATOMIC_RELEASE);
-  HAL_ATOMIC_STORE(&s_calibrationRpmQuiet, false, HAL_ATOMIC_RELEASE);
+  const uint64_t nowUs = hal_micros64();
+  const uint32_t now = (uint32_t)nowUs;
+  bool fast = false;
+  /* Only the Hall IRQ advances this count, including rejected pulses. */
+  const uint32_t edges = HAL_ATOMIC_LOAD(&s_edgeSequence, HAL_ATOMIC_RELAXED);
+  HAL_ATOMIC_STORE(&s_edgeSequence, edges + 1U, HAL_ATOMIC_RELEASE);
+  HAL_ATOMIC_STORE(&s_lastEngineEdgeUs, now, HAL_ATOMIC_RELEASE);
+  HAL_ATOMIC_STORE(&s_engineQuiet, false, HAL_ATOMIC_RELEASE);
+#else
+  const uint32_t now = hal_micros();
 #endif
   bool accepted = true;
   if (self->capture.count != 0u) {
     const uint32_t last = self->capture.timestamps[self->capture.latest];
-    if (hal_elapsed_u32(now, last, self->capture.timeoutUs)) {
+#ifdef VP37
+    const bool expired =
+        (nowUs - self->lastAcceptedUs) >= self->capture.timeoutUs;
+#else
+    const bool expired = hal_elapsed_u32(now, last, self->capture.timeoutUs);
+#endif
+    if (expired) {
       self->capture.count = 0u;
-    } else if (hal_elapsed_u32(now, last, RPM_MIN_PERIOD_US)) {
-      self->capture.timeoutUs = RPM_signalTimeout(now - last);
+    } else if (hal_elapsed_u32(now, last,
+                               RPM_MIN_PERIOD_AT(RPM_CAPTURE_MAX_RPM))) {
+      const uint32_t period = now - last;
+      self->capture.timeoutUs = RPM_signalTimeout(period);
+#ifdef VP37
+      fast = period < RPM_MIN_PERIOD_AT(RPM_MAX_EVER);
+#endif
     } else {
       accepted = false;
     }
   }
   if (accepted) {
+#ifdef VP37
+    self->lastAcceptedUs = nowUs;
+    /* The first edge of a capture measures no period and ends the run. A
+     * rejected edge leaves it as it was. */
+    if (!fast) {
+      self->fastPeriods = 0u;
+    } else if (self->fastPeriods < RPM_OVERSPEED_CONFIRM_PERIODS) {
+      ++self->fastPeriods;
+    } else {
+      /* Saturated: the run already confirms the overspeed. */
+    }
+    const bool overspeed = self->fastPeriods >= RPM_OVERSPEED_CONFIRM_PERIODS;
+    if (overspeed) {
+      const uint64_t until = nowUs + self->capture.timeoutUs;
+      const uint32_t sequence = fiestaSeqlockWriteBegin(&s_overspeedLock);
+      HAL_ATOMIC_STORE(&s_overspeedUntilHigh, (uint32_t)(until >> 32U),
+                       HAL_ATOMIC_RELAXED);
+      HAL_ATOMIC_STORE(&s_overspeedUntilLow, (uint32_t)until,
+                       HAL_ATOMIC_RELAXED);
+      fiestaSeqlockWriteEnd(&s_overspeedLock, sequence);
+      HAL_ATOMIC_STORE(&s_overspeedPending, true, HAL_ATOMIC_RELEASE);
+    }
+    HAL_ATOMIC_STORE(&s_overspeed, overspeed, HAL_ATOMIC_RELEASE);
+#endif
     if (self->capture.count == 0u) {
       self->capture.latest = 0u;
       self->capture.timeoutUs = RPM_TIMEOUT_MAX_US;
@@ -120,6 +206,9 @@ hal_status_t RPM_init(RPM *self) {
     return HAL_EINVAL;
   }
 
+#ifdef VP37
+  HAL_ATOMIC_STORE(&s_engineTurnArmed, false, HAL_ATOMIC_RELEASE);
+#endif
   hal_gpio_set_mode(JH_HW_NODE_HALL_PIN_IN, HAL_GPIO_INPUT_PULLUP);
 
   HAL_ATOMIC_STORE(&self->rpmValue, 0, HAL_ATOMIC_RELAXED);
@@ -159,10 +248,11 @@ hal_status_t RPM_init(RPM *self) {
 #endif
 
 #ifdef VP37
-  HAL_ATOMIC_STORE(&s_calibrationRpmArmed, false, HAL_ATOMIC_RELEASE);
-  HAL_ATOMIC_STORE(&s_calibrationRpmQuiet, false, HAL_ATOMIC_RELEASE);
-  HAL_ATOMIC_STORE(&s_lastCalibrationRpmEdgeUs, hal_micros(),
-                   HAL_ATOMIC_RELEASE);
+  self->fastPeriods = 0u;
+  HAL_ATOMIC_STORE(&s_overspeed, false, HAL_ATOMIC_RELEASE);
+  HAL_ATOMIC_STORE(&s_overspeedPending, false, HAL_ATOMIC_RELEASE);
+  HAL_ATOMIC_STORE(&s_engineQuiet, true, HAL_ATOMIC_RELEASE);
+  HAL_ATOMIC_STORE(&s_lastEngineEdgeUs, hal_micros(), HAL_ATOMIC_RELEASE);
 #endif
 #if HAL_TARGET_IS_RP
   const hal_status_t irqStatus =
@@ -182,7 +272,7 @@ hal_status_t RPM_init(RPM *self) {
   }
 
 #ifdef VP37
-  HAL_ATOMIC_STORE(&s_calibrationRpmArmed, true, HAL_ATOMIC_RELEASE);
+  HAL_ATOMIC_STORE(&s_engineTurnArmed, true, HAL_ATOMIC_RELEASE);
 #endif
   RPM_setAccelMaxRPM(self);
   return HAL_OK;
@@ -230,12 +320,11 @@ void RPM_process(RPM *self) {
   }
 #ifdef VP37
   // With the interrupt masked, an edge cannot slip in between.
-  const bool quiet =
-      HAL_ATOMIC_LOAD(&s_calibrationRpmQuiet, HAL_ATOMIC_RELAXED);
+  const bool quiet = HAL_ATOMIC_LOAD(&s_engineQuiet, HAL_ATOMIC_RELAXED);
   const uint32_t edgeUs =
-      HAL_ATOMIC_LOAD(&s_lastCalibrationRpmEdgeUs, HAL_ATOMIC_RELAXED);
+      HAL_ATOMIC_LOAD(&s_lastEngineEdgeUs, HAL_ATOMIC_RELAXED);
   if (!quiet && hal_elapsed_u32(now, edgeUs, RPM_TIMEOUT_MAX_US)) {
-    HAL_ATOMIC_STORE(&s_calibrationRpmQuiet, true, HAL_ATOMIC_RELEASE);
+    HAL_ATOMIC_STORE(&s_engineQuiet, true, HAL_ATOMIC_RELEASE);
   }
 #endif
   RPMCapture capture;

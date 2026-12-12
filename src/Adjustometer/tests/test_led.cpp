@@ -5,7 +5,7 @@
  */
 
 #include "hal/impl/.mock/hal_mock.h"
-#include "include/adj_capture_fixture.h"
+#include "include/adj_scan_fixture.h"
 #include "led.h"
 #include "sensors.h"
 #include "utils/unity.h"
@@ -16,16 +16,8 @@
 #define LED_BLINK_STATUS_MS 500U
 #define LED_BLINK_NO_OSC_MS 125U
 
-static void lockBaseline(uint32_t freqHz) {
-  const uint32_t pulseWindow = 128U;
-  const uint32_t periodUs = 1000000U / freqHz;
-  const uint32_t windowUs = pulseWindow * periodUs;
-  const uint32_t totalTimeUs =
-      (ADJUSTOMETER_BASELINE_MAX_TIME_MS + ADJUSTOMETER_BASELINE_VERIFY_MS) *
-      1000UL;
-  const uint32_t windows = (totalTimeUs / windowUs) + 5U;
-  adj_test_capture_pulses(windows * pulseWindow + 1U, freqHz);
-}
+/** Publish a first valid window so the module reports ready. */
+static void lockBaseline(uint32_t) { adj_test_scan_window(0); }
 
 /** Inject ADC so fuel temp appears OK or broken. */
 static void injectFuelTemp(bool broken) {
@@ -51,6 +43,7 @@ static void injectVoltageBad(void) {
 /** Settle ADC EMA filters to injected values. */
 static void settleAdcFilters(void) {
   for (int i = 0; i < 30; i++) {
+    readAuxiliaryInputs();
     updateAuxiliarySensors();
   }
 }
@@ -61,11 +54,8 @@ static void bumpI2C(void) {
   hal_mock_i2c_slave_simulate_receive(dummy, 2);
 }
 
-/**
- * Ensure signal is alive by feeding recent pulses so isSignalLost()==false.
- * Uses a small burst at the baseline frequency.
- */
-static void keepSignalAlive(void) { adj_test_capture_pulses(256, 10000); }
+/** Keep isSignalLost() false with a fresh valid window. */
+static void keepSignalAlive(void) { adj_test_scan_window(0); }
 
 /* ── Setup / Teardown ────────────────────────────────────────────────────────
  */
@@ -228,6 +218,7 @@ void test_fault_clears_returns_to_green(void) {
 
   injectFuelTemp(false);
   for (int i = 0; i < 30; i++) {
+    readAuxiliaryInputs();
     updateAuxiliarySensors();
   }
   bumpI2C();
@@ -283,6 +274,7 @@ void test_voltage_bad_clears_returns_to_green(void) {
 
   injectVoltageOk();
   for (int i = 0; i < 30; i++) {
+    readAuxiliaryInputs();
     updateAuxiliarySensors();
   }
   bumpI2C();

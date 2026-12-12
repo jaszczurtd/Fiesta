@@ -7,9 +7,8 @@
  *        commands): its state, the installed stroke, the stored reference,
  *        and the two actions that delete the reference or calibrate again.
  *
- * The status needs no authentication. Both actions do: run
- * @ref sc_core_authenticate first, as for @ref sc_core_set_param. The ECU
- * accepts them only with the engine at rest.
+ * The status needs no authentication. For either action, call
+ * @ref sc_core_authenticate first, as for @ref sc_core_set_param.
  *
  * A forced calibration runs on the core that serves the configurator, so the
  * ECU stops answering for a few seconds after accepting it. Status reads in
@@ -113,8 +112,9 @@ bool sc_vp37_cal_get_status(ScCore *core, size_t module_index,
 /**
  * @brief Delete the stored reference (SC_VP37_CAL_CLEAR).
  *
- * The pump keeps the stroke it runs with; the next start measures a new
- * one. Needs an authenticated session and the engine at rest.
+ * The pump keeps its current stroke, and the next start measures a new one.
+ * The ECU returns BUSY while the shaft turns, the actuator drive is active,
+ * or a calibration or functional test is in progress.
  */
 ScVp37CalActionStatus sc_vp37_cal_clear(const ScTransport *transport,
                                         const char *device_path, char *error,
@@ -123,10 +123,12 @@ ScVp37CalActionStatus sc_vp37_cal_clear(const ScTransport *transport,
 /**
  * @brief Calibrate again now (SC_VP37_CAL_RUN).
  *
- * The ECU stops the pump, ignores the stored reference, and saves the new
- * one when two sweeps agree. OK means the run is queued: follow it with
- * @ref sc_vp37_cal_wait. Needs an authenticated session and the engine at
- * rest; BUSY while a calibration or a functional test runs.
+ * The ECU closes the stop valve to stop a running engine before the sweeps.
+ * The shaft may still coast. If it is turning at the end of the attempt,
+ * the ECU holds the valve closed and waits for 500 ms without a Hall edge
+ * before repeating the measurement. OK queues the run. Follow it with
+ * @ref sc_vp37_cal_wait. The ECU returns BUSY during a calibration, while
+ * waiting for a retry, or during a functional test.
  */
 ScVp37CalActionStatus sc_vp37_cal_run(const ScTransport *transport,
                                       const char *device_path, char *error,

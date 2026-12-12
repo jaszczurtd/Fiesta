@@ -1007,10 +1007,6 @@ static hal_status_t write_vp37_cal_result(hal_command_response_t *response,
   if (status == HAL_OK) {
     return response_write(response, ok_payload);
   }
-  if (status == HAL_EPERM) {
-    return response_write_with_status(
-        response, SC_REPLY_NOT_READY_ENGINE_RUNNING, HAL_EPERM);
-  }
   if (status == HAL_EBUSY) {
     return response_write_with_status(response, SC_REPLY_NOT_READY_BUSY,
                                       HAL_EBUSY);

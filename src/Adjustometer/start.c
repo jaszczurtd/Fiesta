@@ -24,7 +24,6 @@ static void initializeCore0(void) {
 
   initI2C();
 
-  hal_delay_ms(ADJUSTOMETER_WARMUP_MS);
   initSensors();
   initLed();
 
@@ -45,7 +44,7 @@ static void runCore0(void) {
     return;
   }
 
-  updateAdjustometerCapture();
+  updateAdjustometerMeasurement();
 
   static uint32_t lastNumber = UINT32_MAX;
   static uint32_t lastPublishMs = 0U;
@@ -64,7 +63,7 @@ static void runCore0(void) {
     lastStatus = sample.status;
   }
   hal_idle();
-  hal_delay_ms(CORE_OPERATION_DELAY);
+  hal_delay_us(CORE0_POLL_US);
 }
 
 /**
@@ -96,31 +95,26 @@ static void runCore1(void) {
   static uint32_t lastPeriodicLogMs = 0U;
 #endif
   static uint32_t lastAuxiliaryMs = 0U;
-  static uint32_t lastChipTempReadMs = 0U;
-  static int16_t chipTempDeciC = INT16_MIN;
   if (hal_millis_interval_elapsed_now(&lastAuxiliaryMs,
                                       ADJUSTOMETER_EXT_UPDATE_MS)) {
     updateAuxiliarySensors();
-    if ((chipTempDeciC == INT16_MIN) ||
-        hal_millis_interval_elapsed_now(&lastChipTempReadMs, 250U)) {
-      const float chipTemp = hal_read_chip_temp();
-      chipTempDeciC = ((chipTemp >= -50.0f) && (chipTemp <= 150.0f))
-                          ? (int16_t)(chipTemp * 10.0f)
-                          : INT16_MIN;
-    }
     adjustometer_feedback_t sample;
     if (getAdjustometerFeedback(&sample) == HAL_OK) {
-      publishAdjustometerExtension(&sample, chipTempDeciC);
+      /* The converter belongs to the position measurement on Core0. A chip
+       * temperature read from here would hold it for a millisecond in the
+       * pause between two scans, so the value stays unavailable. */
+      publishAdjustometerExtension(&sample, INT16_MIN);
 #if DEBUG_DEEP
       const uint32_t nowMs = hal_millis();
       if (hal_elapsed_u32(nowMs, lastPeriodicLogMs, DEBUG_UPDATE)) {
         lastPeriodicLogMs = nowMs;
         const uint32_t filterUs = ADJUSTOMETER_PWM_FILTER_US;
-        deb("rev:7 pwmus:%u p:%d raw:%lu f:%lu age:%u v:%u ft:%d s:%u bl:%lu "
-            "ready:%d",
+        deb("rev:10 pwmus:%u p:%d raw:%lu f:%lu x:%ld e:%lu age:%u v:%u ft:%d "
+            "s:%u bl:%lu ready:%d",
             (unsigned int)filterUs, sample.pulseHz, (unsigned long)sample.rawHz,
-            (unsigned long)sample.filteredHz, sample.ageUs, sample.voltage,
-            (int)sample.fuelTemp, sample.status,
+            (unsigned long)sample.filteredHz, (long)getAdjustometerAcross(),
+            (unsigned long)getAdjustometerExcitation(), sample.ageUs,
+            sample.voltage, (int)sample.fuelTemp, sample.status,
             (unsigned long)sample.baselineHz, isAdjustometerReady());
       }
 #endif

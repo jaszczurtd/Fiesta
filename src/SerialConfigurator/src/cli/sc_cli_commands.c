@@ -728,6 +728,10 @@ int sc_cli_command_vp37_cal_clear(int argc, char *argv[]) {
   if (st != SC_VP37_CAL_ACTION_OK) {
     fprintf(stderr, "[ERROR] vp37-cal-clear: %s - %s\n",
             sc_vp37_cal_action_status_name(st), err);
+    if (st == SC_VP37_CAL_ACTION_ERR_BUSY) {
+      fprintf(stderr, "Stop the engine, release the pedal and wait for any "
+                      "calibration or functional test to finish.\n");
+    }
     return 6;
   }
   printf("[OK] saved VP37 reference deleted on %s; the pump keeps its stroke "
@@ -759,8 +763,9 @@ int sc_cli_command_vp37_cal_run(int argc, char *argv[]) {
             sc_vp37_cal_action_status_name(st), err);
     return 6;
   }
-  printf("[OK] VP37 calibration started on %s; the ECU does not answer while "
-         "it sweeps.\n",
+  printf("[OK] VP37 calibration queued on %s. The ECU will close the stop "
+         "valve to stop a running engine before the sweeps and keep it "
+         "closed if the shaft is still turning afterward.\n",
          port_path);
   fflush(stdout);
 

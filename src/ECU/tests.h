@@ -127,6 +127,15 @@ void testsPrintEvents(void);
 bool testsRunning(void);
 
 /**
+ * @brief Whether the running test owns the pump demand.
+ * @return False when no test runs, for a test that leaves the demand alone
+ * (`dtc`, `kv`), or when tests are not compiled in.
+ * @note Core 0 and the controller core. A parked storage write is refused
+ * only while a test moves the actuator.
+ */
+bool testsDrivingDemand(void);
+
+/**
  * @brief Console name of the running test.
  * @return Name, or NULL when no test runs or tests are not compiled in.
  */

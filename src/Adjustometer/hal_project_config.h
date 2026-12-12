@@ -27,4 +27,5 @@
 // cppcheck-suppress misra-c2012-2.5 ; DR-013: build-system macro
 #define HAL_RP_CORE1_STACK_SIZE 4096u
 
-#define HAL_ENABLE_PULSE_CAPTURE
+#define HAL_ENABLE_ADC_SCAN /* coil ends and auxiliary inputs      */
+#define HAL_ENABLE_PWM_FREQ /* antiphase coil excitation            */

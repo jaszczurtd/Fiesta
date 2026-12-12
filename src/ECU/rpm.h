@@ -59,6 +59,12 @@ typedef struct {
   volatile int32_t rpmValue;
   volatile RPMCapture capture;
   uint32_t processedSequence;
+#ifdef VP37
+  uint64_t lastAcceptedUs; /**< IRQ-owned time of the latest accepted edge. */
+  /** IRQ-owned run of consecutive accepted periods above RPM_MAX_EVER,
+   * saturated at RPM_OVERSPEED_CONFIRM_PERIODS. */
+  uint8_t fastPeriods;
+#endif
 
   int32_t currentRPMSolenoid;
   bool rpmCycle;
@@ -85,8 +91,41 @@ typedef struct {
 hal_status_t RPM_init(RPM *self);
 
 #ifdef VP37
-/** @brief Startup sweep interlock: armed input, quiet for at least 500 ms. */
-bool RPM_calibrationAllowed(void);
+/** @brief True after the Hall interrupt attached successfully. Any core. */
+bool RPM_irqReady(void);
+
+/**
+ * @brief Count Hall IRQ edges since boot, modulo 2^32, including glitches.
+ * @return Read on either core before and after a bounded operation to detect
+ * intervening edges even after the engine-turning indication expires.
+ */
+uint32_t RPM_edgeSequence(void);
+
+/**
+ * @brief Whether the ECU can drive the pump according to Hall capture.
+ * @return False without an armed IRQ, or after RPM_OVERSPEED_CONFIRM_PERIODS
+ * consecutive accepted periods above RPM_MAX_EVER until a slower accepted
+ * period or the loss timeout. A stationary, armed input permits the drive.
+ * The decision is available on either core before RPM_process().
+ */
+bool RPM_drivePermitted(void);
+
+/**
+ * @brief Consume the overspeed indication for DTC P0219 on core 0.
+ * @return True for an active overspeed or one seen since the previous call,
+ * including an event that ended between polls. A missing IRQ has its own DTC.
+ * @note Use a single task-level consumer. The IRQ only records the event.
+ */
+bool RPM_takeOverspeedReport(void);
+
+/**
+ * @brief Whether the crankshaft turns: a Hall edge arrived within 500 ms.
+ * @return False before RPM_init() attaches the interrupt, until the first
+ * edge after it, and after 500 ms without an edge.
+ * @note A turning engine need not run on fuel: cranking and towing turn it
+ * too. Any core may call it.
+ */
+bool RPM_isEngineTurning(void);
 #endif
 
 /**
@@ -148,7 +187,8 @@ int32_t RPM_getCurrentRPMSolenoid(const RPM *self);
  * @brief Capture one rising Hall-sensor edge for G28-like RPM measurement.
  * @param self RPM controller instance to update from the interrupt.
  * @note Rejects intervals below the 20000 rpm capture ceiling. A rejected
- * edge neither shifts the last accepted timestamp nor renews its timeout.
+ * edge neither shifts the last accepted timestamp, renews its timeout nor
+ * changes the run of overspeed periods.
  */
 void RPM_interrupt(RPM *self);
 

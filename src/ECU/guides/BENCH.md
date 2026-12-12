@@ -14,16 +14,17 @@ Send commands through the console that owns the port. Do not open another monito
 | Inspect tests and parameters | `list`, `params` | Read-only; does not start a test. |
 | Supervise a console session | `watch <ms>` | 1000-600000 ms; every line renews it. Disabled after restart. |
 | End a test | `stop` | Ends the test and releases its outputs; ECU clears test demand. |
-| Stop VP37 drive | `X` | Stops the pump, during the startup calibration also its repeats. The pump stays stopped until the next start or a forced calibration. |
-| Clear the saved VP37 reference | `calclear` | Stop the RPM signal first. The running pump keeps its stroke; the next start, or a forced calibration from SerialConfigurator, learns it again. |
+| Stop VP37 drive | `X` | Stops the pump, during the startup calibration also its repeats and the wait for the ECU supply. The pump stays stopped until the next start or a forced calibration. |
+| Clear the saved VP37 reference | `calclear` | With no Hall edges for 500 ms and no test running, a ready controller at rest can pause at zero PWM, close P7 and erase the record. Check for `VP37 calclear: HAL_OK`. |
 | Request rest | `S0` | The controller continues running and can record steps at zero demand. |
 | Record a complete run | `B2`, then `B0` | Starts and ends the stream; drain and validate its completion record. |
 
 While the ECU calibrates the stroke, at startup, between repeats or in a
 forced calibration, the control core does not hold the pump. The console
 then refuses test commands with `Test command refused: the controller does
-not hold the output`; `help`, `list`, `params`, `X` and `calclear` still
-work. Configurator tests get `SC_NOT_READY BUSY` in that time.
+not hold the output`. You can still use `help`, `list`, `params` and `X`.
+A pending calibration or retry makes `calclear` report `HAL_EBUSY`.
+Configurator tests get `SC_NOT_READY BUSY` in that time.
 
 ## Reading tuning parameters
 
@@ -56,7 +57,8 @@ for CLI equivalents.
 In `BENCH`, `ECU_SC_TESTS_RPM_INTERLOCK` defaults to `0`, so configurator
 tests can run with RPM supplied by a signal generator. Set it to `1` to
 refuse or stop configurator tests above `ECU_SC_TESTS_RPM_LIMIT` rpm.
-This option does not apply to console tests; see the
+The ECU also enforces its 5000 rpm VP37 limit with either setting.
+The optional test limit applies only to configurator tests. See the
 [functional test rules](../../common/scDefinitions/PROTOCOL.md#functional-tests).
 
 Console tests have an optional watch. `watch <ms>` arms it with a limit of
@@ -72,6 +74,9 @@ only until the limit runs out. `G` keeps its auto-zero of a single `S` hold.
 DTC and KV one-shot actions run on core 0. The control core continues to
 service VP37 and advances the test sequence after the result is published.
 Stopping a test cancels an action that has not yet been dispatched.
+`run kv` writes like every storage write of a running ECU: a ready pump at
+rest closes its stop valve for the write and opens it again. Only a test that
+drives the demand keeps the flash closed.
 `run dtc` reports `ok` when U0073 (`DTC_CAN_BUS_FAULT`) is active with
 the RPM transmit detail (`DTC_DETAIL_CAN_TX_RPM`), or `failed` otherwise.
 The result checks runtime state immediately after injection. It does not
@@ -102,8 +107,8 @@ Its `rp2350-plus` assembly (Waveshare RP2350-Plus, the default) and
 - **I²C**, ECU as master on two buses. I²C0 (GP0/GP1, 400 kHz) carries only
   the Adjustometer at `0x57`. I²C1 (GP2/GP3) carries the PCF8574 relay
   expander at `0x20` at its rated 100 kHz; the HAL `nxp,pcf8574` type rejects
-  a faster clock in the device tree check. Each bus has its own lock, so an
-  expander write never delays a position read.
+  a faster clock in the device tree check. An expander write uses the I²C1 lock while
+  position reads use the I²C0 lock.
 - **SPI** shared by two MCP2515 CAN controllers, CAN0 for the car and CAN1 for
   the OBD-II port.
 - **ADC**: six analog inputs through the HC4051 multiplexer (coolant, oil and
@@ -138,26 +143,36 @@ Bench builds accept
 through the same position API. Electrical-model tests do not establish
 mechanical stability; upper-position holds and motion need hardware validation.
 
-`min` and `max` in `VP37 CFG` are the stroke limits in effect, after the
-fuel-temperature correction described in the [control guide](CONTROL.md#calibrated-stroke-and-fuel-temperature).
-`calmin` and `calmax` give the installed endpoints at `calft` in °C
-(meaningful with `calftok:1`). `calsrc` reports `measured` for endpoints
+`min` and `max` in `VP37 CFG` are the stroke limits in stroke units, 0 and
+8192 once calibrated; `tar`, `des`, `adj` and `err` in `VP37 C` use the same
+units. `smin` and `smax` are the ends in effect on the sensor scale. They
+equal `calmin` and `calmax`, because the ends hold over temperature, as the
+[control guide](CONTROL.md#calibrated-stroke-and-fuel-temperature) explains.
+`hz` and `hzraw` stay the raw frame values: the sensor position is
+32768 minus `hz`. `calmin` and `calmax` give the installed endpoints on the
+sensor scale at `calft` in °C (meaningful with `calftok:1`). `calsrc` reports `measured` for endpoints
 from a single sweep, `learned` for the averaged reference anchored at the
 measured return position, and `reused` for the flash reference anchored at
 the measured startup position. `refrest` and `reftop` are the source
-reference frequencies in Hz, and `refft10` is their fuel temperature in
-tenths of a degree. These three fields are zero for `measured`. `ftf` gives
-the low-passed fuel temperature the correction follows, in °C, and `mincor`
-and `maxcor` the corrections in effect, in Hz. `ftlim:1` means the
-image follows the fuel temperature; with `ftlim:0` both corrections stay at
-zero. Positions in Hz (`tar`, `des`, `adj` and the limits) are signed.
+reference values on the sensor scale, and `refft10` is their fuel
+temperature in tenths of a degree. These three fields are zero for
+`measured`. All positions are signed. The
+calibration records (`VP37 CAL`, `VP37 calibration:`) report the sensor
+scale they measure on.
 
 ECU BENCH uses the same [startup calibration](CONTROL.md#retained-startup-calibration)
-as the car image. For a full calibration recording, stop the RPM signal,
-send `S0`, `stop`, `X` and `calclear`, and check for `VP37 calclear: HAL_OK`
-before recording the restart. The restart learns the stroke with the Hall
-interlock active. Use this sequence after a mechanical adjustment or for a
-recording that requires a freshly measured MAX.
+as the car image. For a full calibration recording, send `S0`, `stop` and `X`.
+Stop the RPM generator, allow at least 500 ms after the last Hall edge, then
+send `calclear`. Wait for `VP37 calclear: HAL_OK` before recording the
+restart. Keep the generator off through calibration to save the new reference
+in flash. During a sweep the ECU can learn the stroke in RAM while the
+generator runs. At automatic startup, a signal up to 5000 rpm allows the
+valve to open. Above 5000 rpm the ECU raises P0219 and blocks fuel.
+If you request `SC_VP37_CAL_RUN` in the configurator and leave the
+generator running through the final check, the valve stays closed and the
+attempt reports `interrupted`. Stop the generator for a retry. The ECU
+waits for 500 ms without a Hall edge and at least one second from the end
+of the previous attempt.
 
 ## Recording calibration and control steps
 
