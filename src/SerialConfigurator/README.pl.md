@@ -315,7 +315,9 @@ szczegóły, a `sc_flash_tab.c`, `sc_values_tab.c`, `sc_map_tab.c`,
 `sc_tests_tab.c` i `sc_vp37_cal_tab.c` implementują odpowiednie widoki.
 
 `src/core/sc_core.c` koordynuje wykrywanie i sesje. `sc_transport.c` obsługuje
-porty POSIX. `sc_flash.c`, `sc_manifest.c`, `sc_gps.c`, `sc_tests.c`
+porty POSIX. `sc_flash.c`, `sc_gps.c`, `sc_tests.c`
 i `sc_vp37_cal.c` implementują odpowiednie operacje, a `sc_text.c` i `sc_time.c` współdzielone
 funkcje tekstowe i czasowe. `src/cli/sc_cli_main.c` kieruje polecenia do
 sąsiednich modułów obsługi poleceń, wyboru urządzenia i formatowania wyników.
+Czytnik manifestu w `src/common/firmware_manifest` obsługuje także bootstrap
+Fiesty.

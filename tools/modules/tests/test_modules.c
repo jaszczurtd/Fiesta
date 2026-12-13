@@ -1,11 +1,15 @@
 /* Cases migrated from tests/test_module_registry.py. All writes stay under
  * the CTest work directory; production files are used only for byte parity. */
 #include "modules.h"
+#include "sc_manifest.h"
 #include <jb/process.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#else
 #include <sys/stat.h>
 #include <sys/types.h>
 #endif
@@ -458,21 +462,146 @@ static void sources(const char *root) {
   free(extra);
   free(manifest);
 }
-static void cli_args(const char *root, const char *tool,
-                     const char *const *args, uint32_t expected) {
+static hal_status_t capture_cli(void *context, jb_process_stream_t stream,
+                                const unsigned char *data, size_t length) {
+  jb_string_t *output = context;
+  return jb_string_append(&output[stream], (const char *)data, length);
+}
+
+static void run_cli(const char *root, const char *tool, const char *const *args,
+                    uint32_t expected, jb_string_t *output) {
   const jb_process_options_t options = {.executable = tool,
                                         .arguments = args,
                                         .working_directory = root,
-                                        .timeout_ms = 30000};
+                                        .timeout_ms = 30000,
+                                        .output = output ? capture_cli : NULL,
+                                        .context = output};
   jb_process_result_t result = {0};
   CHECK(jb_process_run(&options, &result) == HAL_OK);
   CHECK(result.exited && result.term_signal == 0 &&
         result.exit_code == expected);
 }
+static void cli_args(const char *root, const char *tool,
+                     const char *const *args, uint32_t expected) {
+  run_cli(root, tool, args, expected, NULL);
+}
+
+static void expect_cli_output(const char *root, const char *tool,
+                              const char *const *args, uint32_t exit_code,
+                              const char *stdout_text, const char *diagnostic) {
+  jb_string_t output[2] = {{0}};
+  fm_string(&output[JB_PROCESS_STDOUT]);
+  fm_string(&output[JB_PROCESS_STDERR]);
+  run_cli(root, tool, args, exit_code, output);
+  CHECK(strcmp(jb_string_data(&output[JB_PROCESS_STDOUT]), stdout_text) == 0);
+  if (diagnostic)
+    CHECK(strstr(jb_string_data(&output[JB_PROCESS_STDERR]), diagnostic) !=
+          NULL);
+  jb_string_destroy(&output[JB_PROCESS_STDERR]);
+  jb_string_destroy(&output[JB_PROCESS_STDOUT]);
+}
+
 static void cli(const char *root, const char *tool, bool check,
                 uint32_t expected) {
   const char *args[] = {"--repo-root", root, check ? "--check" : NULL, NULL};
   cli_args(root, tool, args, expected);
+}
+static void firmware_manifest(const char *root, const char *tool) {
+  char *artifact = path_to(root, "sample board.uf2");
+  char *config = path_to(root, "firmware config.h");
+  char *sidecar = path_to(root, "manifests/sample board.manifest.json");
+  if (!artifact || !config || !sidecar)
+    goto done;
+  write_file(artifact, "abc");
+  write_file(config, "#define FW_VERSION 1\r\n"
+                     "\xc2\xa0# define FW_VERSION \"\xff"
+                     "1.2\"\r"
+                     "#define BUILD_ID __DATE__\r\n");
+  const char *write[] = {"firmware", "write", sidecar, artifact,
+                         "ECU",      config,  "0.1.0", "2026-01-02 03:04:05",
+                         NULL};
+  const char *verify[] = {"firmware", "verify", sidecar, artifact, "ECU", NULL};
+  cli_args(root, tool, write, 0);
+  cli_args(root, tool, verify, 0);
+  sc_manifest_t manifest = {0};
+  CHECK(sc_manifest_load_file(sidecar, &manifest) == SC_MANIFEST_OK);
+  CHECK(strcmp(manifest.fw_version, "1.2") == 0);
+  CHECK(strcmp(manifest.build_id, "2026-01-02 03:04:05") == 0);
+  CHECK(strcmp(manifest.uf2_file, "sample board.uf2") == 0);
+  const char *digest =
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+  CHECK(strcmp(manifest.sha256_hex, digest) == 0);
+  const char *wrong_module[] = {"firmware", "verify", sidecar,
+                                artifact,   "Clocks", NULL};
+  expect_cli_output(root, tool, wrong_module, 1, "", "MODULE_MISMATCH");
+  write_file(config, "// Manifest config\r#define FW_VERSION \"\"\r"
+                     "#define BUILD_ID \"cr-only\"\r");
+  cli_args(root, tool, write, 0);
+  CHECK(sc_manifest_load_file(sidecar, &manifest) == SC_MANIFEST_OK);
+  CHECK(strcmp(manifest.fw_version, "0.1.0") == 0);
+  CHECK(strcmp(manifest.build_id, "cr-only") == 0);
+
+  FILE *large = fopen(artifact, "wb");
+  CHECK(large != NULL);
+  if (large) {
+    CHECK(fseek(large, SC_MANIFEST_MAX_ARTIFACT_SIZE, SEEK_SET) == 0);
+    CHECK(fputc(0, large) == 0);
+    CHECK(fclose(large) == 0);
+    expect_cli_output(root, tool, verify, 1, "", "FILE_TOO_LARGE");
+  }
+  write_file(artifact, "changed");
+  cli_args(root, tool, verify, 1);
+  write_file(artifact, "abc");
+  const struct {
+    const char *extra;
+    sc_manifest_status_t status;
+    uint32_t exit_code;
+  } cases[] = {
+      {",\"uf2_file\":\"sample board.uf2\"", SC_MANIFEST_OK, 0},
+      {",\"uf2_file\":\"sample board.uf2\",\"module_name\":\"ECU\"",
+       SC_MANIFEST_ERR_DUPLICATE_FIELD, 1},
+      {",\"uf2_file\":\"sample board.uf2\",\"extra\":\"x\"",
+       SC_MANIFEST_ERR_UNKNOWN_FIELD, 1},
+      {"", SC_MANIFEST_OK, 1},
+      {",\"uf2_file\":\"folder/sample board.uf2\"",
+       SC_MANIFEST_ERR_BAD_UF2_FILE, 1},
+      {",\"uf2_file\":\"folder\\\\sample board.uf2\"",
+       SC_MANIFEST_ERR_BAD_UF2_FILE, 1},
+      {",\"uf2_file\":\"sample board.uf2\",\"signature\":\"s\\u0000x\"",
+       SC_MANIFEST_ERR_BAD_JSON, 1},
+      {",\"uf2_file\":\"other.uf2\"", SC_MANIFEST_OK, 1},
+  };
+  for (size_t i = 0; i < COUNTOF(cases); ++i) {
+    char json[512];
+    int n = snprintf(json, sizeof(json),
+                     "{\"module_name\":\"ECU\",\"fw_version\":\"1.2\","
+                     "\"build_id\":\"\\u0064emo\",\"sha256\":\"%s\"%s}",
+                     digest, cases[i].extra);
+    CHECK(n > 0 && (size_t)n < sizeof(json));
+    write_file(sidecar, json);
+    CHECK(sc_manifest_load_file(sidecar, &manifest) == cases[i].status);
+    if (cases[i].status == SC_MANIFEST_OK)
+      CHECK(strcmp(manifest.build_id, "demo") == 0);
+    cli_args(root, tool, verify, cases[i].exit_code);
+  }
+done:
+  free(sidecar);
+  free(config);
+  free(artifact);
+}
+
+static void firmware_uf2(const char *root, const char *self) {
+  const char *args[] = {"--firmware-uf2-fixture", "config-dump.json", NULL};
+  char *path = path_to(root, args[1]);
+  if (!path)
+    return;
+  write_file(path, "[]");
+  expect_cli_output(root, self, args, 1, "", NULL);
+  write_file(path, "{\"artifacts\":{\"uf2\":\"manifests\"}}");
+  expect_cli_output(root, self, args, 0, "", NULL);
+  write_file(path, "{\"artifacts\":{\"uf2\":\"sample board.uf2\"}}");
+  expect_cli_output(root, self, args, 0, "sample board.uf2\n", NULL);
+  free(path);
 }
 static void publication(const char *root, const char *tool, const char *repo) {
   reset(root);
@@ -554,7 +683,20 @@ static void publication(const char *root, const char *tool, const char *repo) {
   jb_string_destroy(&c.error);
 }
 int main(int argc, char **argv) {
-  if (argc != 4)
+  if (argc == 3 && strcmp(argv[1], "--firmware-uf2-fixture") == 0) {
+    /* jb_process_run closes stdin. Feed the production command from a fixture.
+     */
+    if (!freopen(argv[2], "rb", stdin))
+      return 2;
+#ifdef _WIN32
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1)
+      return 2;
+#endif
+    char command[] = "uf2";
+    char *args[] = {command, NULL};
+    return fm_firmware(1, args);
+  }
+  if (argc != 5)
     return 2;
   rules(argv[1]);
   identities(argv[1]);
@@ -562,6 +704,8 @@ int main(int argc, char **argv) {
   variants(argv[1]);
   sources(argv[1]);
   publication(argv[1], argv[2], argv[3]);
+  firmware_manifest(argv[1], argv[2]);
+  firmware_uf2(argv[1], argv[4]);
   CHECK(jb_fs_remove(argv[1], true) == HAL_OK);
   printf("%zu checks, %zu failures\n", checks, failures);
   return failures ? 1 : 0;

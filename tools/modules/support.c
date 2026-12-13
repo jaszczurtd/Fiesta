@@ -144,19 +144,23 @@ void fm_format(fm_context *c, jb_string_t *out, fm_value value) {
     fm_status(c,
               jb_json_tree_format(value, &format, fm_json_sink, out, &bytes));
 }
+hal_status_t fm_parse_json(jb_json_span_t input, jb_json_tree_t **tree) {
+  const jb_json_limits_t parse = {
+      FM_BYTES, 100000, 128, FM_BYTES, FM_BYTES, 100000, 64 * 1024 * 1024};
+  const jb_json_tree_limits_t limits = {100000, 128, FM_BYTES,
+                                        64 * 1024 * 1024};
+  return jb_json_tree_parse(
+      input, &parse, &limits,
+      JB_JSON_TREE_LAST_DUPLICATE | JB_JSON_TREE_NONFINITE, tree, NULL);
+}
 void fm_read(fm_context *c, const char *path, jb_json_tree_t **tree) {
   if (c->status != HAL_OK)
     return;
   jb_file_data_t data = {0};
   hal_status_t s = jb_file_read(path, FM_BYTES, &data);
-  const jb_json_limits_t parse = {
-      FM_BYTES, 100000, 128, FM_BYTES, FM_BYTES, 100000, 64 * 1024 * 1024};
-  const jb_json_tree_limits_t limits = {100000, 128, FM_BYTES,
-                                        64 * 1024 * 1024};
   if (s == HAL_OK)
-    s = jb_json_tree_parse(
-        (jb_json_span_t){(const char *)data.data, data.length}, &parse, &limits,
-        JB_JSON_TREE_LAST_DUPLICATE | JB_JSON_TREE_NONFINITE, tree, NULL);
+    s = fm_parse_json((jb_json_span_t){(const char *)data.data, data.length},
+                      tree);
   if (s != HAL_OK)
     fm_error(c, "cannot read %s (status %d)", path, (int)s);
   jb_file_release(&data);

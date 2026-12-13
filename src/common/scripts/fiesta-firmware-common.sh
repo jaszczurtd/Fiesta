@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 
 # Module lists and fiesta_module_token_for() come from modules.json.
+_FIESTA_FIRMWARE_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd) || return 1
 # shellcheck source=src/common/scripts/fiesta-modules.sh
-source "$(dirname "${BASH_SOURCE[0]}")/fiesta-modules.sh"
+source "$_FIESTA_FIRMWARE_ROOT/src/common/scripts/fiesta-modules.sh"
 
 fiesta_module_name() {
     basename "$1"
@@ -19,32 +20,12 @@ fiesta_truthy() {
     esac
 }
 
-fiesta_read_json_setting() {
-    local file="$1" key="$2" default="${3:-}"
-
-    [[ -f "$file" ]] || {
-        printf '%s\n' "$default"
-        return 0
-    }
-
-    python3 - "$file" "$key" "$default" <<'PYEOF' 2>/dev/null
-import json
-import sys
-
-file_path, key, default = sys.argv[1:4]
-
-try:
-    with open(file_path) as handle:
-        data = json.load(handle)
-except Exception:
-    print(default)
-    raise SystemExit
-
-value = data.get(key, default)
-if value is None:
-    value = default
-print(value)
-PYEOF
+fiesta_firmware_tool() {
+    local executable="${FIESTA_MODULE_TOOL:-}"
+    if [[ -z "$executable" ]]; then
+        executable=$(cmake -P "$_FIESTA_FIRMWARE_ROOT/scripts/fiesta_tool.cmake") || return 1
+    fi
+    "$executable" firmware "$@"
 }
 
 fiesta_cmake_bool() {
@@ -154,15 +135,7 @@ fiesta_find_uf2_artifact() {
 
     [[ -x "$jh_entry" ]] || return 1
     "$jh_entry" config-dump --json --project "$project_dir" 2>/dev/null \
-        | python3 -c '
-import json
-import pathlib
-import sys
-
-path = json.load(sys.stdin).get("artifacts", {}).get("uf2")
-if path and pathlib.Path(path).is_file():
-    print(path)
-'
+        | fiesta_firmware_tool uf2
 }
 
 fiesta_manifest_path_for_uf2() {
@@ -178,197 +151,31 @@ fiesta_manifest_path_for_uf2() {
     esac
 }
 
-fiesta_sha256_hex() {
-    local file_path="$1"
-
-    python3 - "$file_path" <<'PYEOF'
-import hashlib
-import pathlib
-import sys
-
-path = pathlib.Path(sys.argv[1])
-if not path.is_file():
-    raise SystemExit(1)
-
-h = hashlib.sha256()
-with path.open("rb") as handle:
-    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-        h.update(chunk)
-print(h.hexdigest())
-PYEOF
-}
-
-fiesta_manifest_fw_version_for() {
-    local project_dir="$1"
-    local default="${2:-0.1.0}"
-    local config_file="$project_dir/config.h"
-
-    python3 - "$config_file" "$default" <<'PYEOF'
-import re
-import sys
-
-config_file, default = sys.argv[1:3]
-try:
-    text = open(config_file, "r", encoding="utf-8", errors="ignore").read()
-except Exception:
-    print(default)
-    raise SystemExit
-
-match = re.search(r'^\s*#\s*define\s+FW_VERSION\s+"([^"]+)"', text, flags=re.MULTILINE)
-if match:
-    print(match.group(1))
-else:
-    print(default)
-PYEOF
-}
-
 fiesta_now_build_id() {
     date '+%Y-%m-%d %H:%M:%S'
 }
 
-fiesta_manifest_build_id_for() {
-    local project_dir="$1"
-    local default="${2:-$(fiesta_now_build_id)}"
-    local config_file="$project_dir/config.h"
-
-    python3 - "$config_file" "$default" <<'PYEOF'
-import re
-import sys
-
-config_file, default = sys.argv[1:3]
-try:
-    text = open(config_file, "r", encoding="utf-8", errors="ignore").read()
-except Exception:
-    print(default)
-    raise SystemExit
-
-match = re.search(r'^\s*#\s*define\s+BUILD_ID\s+"([^"]+)"', text, flags=re.MULTILINE)
-if match:
-    print(match.group(1))
-else:
-    print(default)
-PYEOF
-}
-
 fiesta_generate_manifest() {
-    local project_dir="$1"
-    local uf2_path="$2"
-    local manifest_path="${3:-}"
-
-    local module_name module_token fw_version build_id sha256_hex uf2_file
-
-    module_name=$(fiesta_module_name "$project_dir")
-    module_token=$(fiesta_module_token_for "$module_name") || return 1
-    fw_version=$(fiesta_manifest_fw_version_for "$project_dir" "0.1.0")
-    build_id=$(fiesta_manifest_build_id_for "$project_dir" "$(fiesta_now_build_id)")
-    sha256_hex=$(fiesta_sha256_hex "$uf2_path") || return 1
-    uf2_file=$(basename "$uf2_path")
-
-    if [[ -z "$manifest_path" ]]; then
-        manifest_path=$(fiesta_manifest_path_for_uf2 "$uf2_path")
-    fi
-
-    python3 - "$manifest_path" "$module_token" "$fw_version" "$build_id" "$sha256_hex" "$uf2_file" <<'PYEOF'
-import json
-import pathlib
-import sys
-
-manifest_path, module_name, fw_version, build_id, sha256_hex, uf2_file = sys.argv[1:7]
-
-payload = {
-    "module_name": module_name,
-    "fw_version": fw_version,
-    "build_id": build_id,
-    "sha256": sha256_hex,
-    "uf2_file": uf2_file,
-}
-
-path = pathlib.Path(manifest_path)
-path.parent.mkdir(parents=True, exist_ok=True)
-path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-PYEOF
-
-    printf '%s\n' "$manifest_path"
-}
-
-fiesta_verify_manifest() {
-    local project_dir="$1"
-    local manifest_path="$2"
-    local uf2_path="$3"
-
+    local project_dir="$1" uf2_path="$2" manifest_path="${3:-}"
     local module_name module_token
 
     module_name=$(fiesta_module_name "$project_dir")
     module_token=$(fiesta_module_token_for "$module_name") || return 1
+    if [[ -z "$manifest_path" ]]; then
+        manifest_path=$(fiesta_manifest_path_for_uf2 "$uf2_path")
+    fi
+    fiesta_firmware_tool write "$manifest_path" "$uf2_path" "$module_token" \
+        "$project_dir/config.h" "0.1.0" "$(fiesta_now_build_id)" || return
+    printf '%s\n' "$manifest_path"
+}
 
-    python3 - "$manifest_path" "$uf2_path" "$module_token" <<'PYEOF'
-import hashlib
-import json
-import pathlib
-import re
-import sys
+fiesta_verify_manifest() {
+    local project_dir="$1" manifest_path="$2" uf2_path="$3"
+    local module_name module_token
 
-manifest_path, uf2_path, expected_module = sys.argv[1:4]
-
-manifest_file = pathlib.Path(manifest_path)
-uf2_file = pathlib.Path(uf2_path)
-if not manifest_file.is_file():
-    print(f"manifest not found: {manifest_file}", file=sys.stderr)
-    raise SystemExit(1)
-if not uf2_file.is_file():
-    print(f"uf2 not found: {uf2_file}", file=sys.stderr)
-    raise SystemExit(1)
-
-try:
-    data = json.loads(manifest_file.read_text(encoding="utf-8"))
-except Exception as exc:
-    print(f"manifest parse failed: {exc}", file=sys.stderr)
-    raise SystemExit(1)
-
-required = ("module_name", "fw_version", "build_id", "sha256")
-for key in required:
-    value = data.get(key)
-    if not isinstance(value, str) or not value:
-        print(f"manifest missing/invalid field: {key}", file=sys.stderr)
-        raise SystemExit(1)
-
-uf2_file_from_manifest = data.get("uf2_file")
-if not isinstance(uf2_file_from_manifest, str) or not uf2_file_from_manifest:
-    print("manifest missing/invalid field: uf2_file", file=sys.stderr)
-    raise SystemExit(1)
-if "/" in uf2_file_from_manifest or "\\" in uf2_file_from_manifest:
-    print("manifest uf2_file must be a basename (no path separators)", file=sys.stderr)
-    raise SystemExit(1)
-if uf2_file_from_manifest in (".", ".."):
-    print("manifest uf2_file cannot be '.' or '..'", file=sys.stderr)
-    raise SystemExit(1)
-if uf2_file_from_manifest != uf2_file.name:
-    print(
-        f"manifest uf2_file mismatch: manifest={uf2_file_from_manifest} artifact={uf2_file.name}",
-        file=sys.stderr,
-    )
-    raise SystemExit(1)
-
-if data["module_name"] != expected_module:
-    print(
-        f"manifest module mismatch: manifest={data['module_name']} expected={expected_module}",
-        file=sys.stderr,
-    )
-    raise SystemExit(1)
-
-sha = data["sha256"]
-if re.fullmatch(r"[0-9a-f]{64}", sha) is None:
-    print("manifest sha256 must be 64 lowercase hex chars", file=sys.stderr)
-    raise SystemExit(1)
-
-artifact_sha = hashlib.sha256(uf2_file.read_bytes()).hexdigest()
-if artifact_sha != sha:
-    print(
-        f"manifest sha256 mismatch: manifest={sha} actual={artifact_sha}",
-        file=sys.stderr,
-    )
-    raise SystemExit(1)
-PYEOF
+    module_name=$(fiesta_module_name "$project_dir")
+    module_token=$(fiesta_module_token_for "$module_name") || return 1
+    fiesta_firmware_tool verify "$manifest_path" "$uf2_path" "$module_token"
 }
 
 fiesta_prepare_manifest_for_uf2() {
@@ -380,7 +187,7 @@ fiesta_prepare_manifest_for_uf2() {
         manifest_path=$(fiesta_manifest_path_for_uf2 "$uf2_path")
     fi
 
-    fiesta_generate_manifest "$project_dir" "$uf2_path" "$manifest_path" >/dev/null
-    fiesta_verify_manifest "$project_dir" "$manifest_path" "$uf2_path"
+    fiesta_generate_manifest "$project_dir" "$uf2_path" "$manifest_path" >/dev/null || return
+    fiesta_verify_manifest "$project_dir" "$manifest_path" "$uf2_path" || return
     printf '%s\n' "$manifest_path"
 }

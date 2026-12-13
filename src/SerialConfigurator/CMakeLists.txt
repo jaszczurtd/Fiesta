@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.22)
 
 project(SerialConfigurator VERSION 0.1.0 LANGUAGES C CXX)
 
@@ -53,8 +53,8 @@ set(SC_JASZCZURHAL_INCLUDE_DIR "${SC_JASZCZURHAL_DIR}/src")
 # hal/core/hal_status.h and hal_array.h include jhbase headers.
 include("${SC_JASZCZURHAL_DIR}/cmake/jh_jhbase.cmake")
 jh_jhbase_include_dir(SC_JHBASE_INCLUDE_DIR)
-# The SHA-256 core behind hal_crypto.cpp comes from jhbase.
-jh_jhbase_sha256_sources(SC_JHBASE_SHA256_SOURCES)
+set(JHBASE_HOST ON)
+jh_add_jhbase()
 set(SC_JASZCZURHAL_INCLUDE_DIRS "${SC_JASZCZURHAL_INCLUDE_DIR}" "${SC_JHBASE_INCLUDE_DIR}")
 set(
     SC_JASZCZURHAL_SERIAL_FRAME_HEADER
@@ -98,7 +98,6 @@ set(SC_JASZCZURHAL_SECURITY_DIR "${SC_JASZCZURHAL_DIR}/src/hal/security")
 set(SC_JASZCZURHAL_SOURCES
     "${SC_JASZCZURHAL_DIR}/src/hal/core/hal_text.cpp"
     "${SC_JASZCZURHAL_SECURITY_DIR}/hal_crypto.cpp"
-    ${SC_JHBASE_SHA256_SOURCES}
     "${SC_JASZCZURHAL_SECURITY_DIR}/hal_sc_auth.cpp"
     "${SC_JASZCZURHAL_SECURITY_DIR}/jh_secure_random.cpp"
     "${SC_JASZCZURHAL_DIR}/src/hal/network/wireguard/core/crypto/chacha20.c"
@@ -141,6 +140,7 @@ if(NOT SHUMATE_FOUND)
 endif()
 
 set(FIESTA_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+add_subdirectory("${FIESTA_COMMON_DIR}/firmware_manifest" firmware_manifest)
 set(FIESTA_SC_DEFINITIONS_DIR "${FIESTA_COMMON_DIR}/scDefinitions")
 
 # R1.1: Single-source-of-truth library for the SC wire vocabulary plus the
@@ -167,7 +167,6 @@ add_library(serial_configurator_core STATIC
     src/core/sc_crypto_jaszczurhal.cpp
     src/core/sc_flash.c
     src/core/sc_gps.c
-    src/core/sc_manifest.c
     src/core/sc_tests.c
     src/core/sc_text.c
     src/core/sc_time.c
@@ -190,6 +189,7 @@ target_include_directories(serial_configurator_core
 target_link_libraries(serial_configurator_core
     PUBLIC
         fiesta_sc_definitions
+        fiesta_firmware_manifest
 )
 
 target_compile_definitions(serial_configurator_core
@@ -732,6 +732,6 @@ endif()
 
 # Optional analysis helpers kept outside the default build.
 fiesta_add_host_analysis_targets(SerialConfigurator SERIALCONFIGURATOR
-    CLANG_TIDY_FILES "(^.*/src/SerialConfigurator/(src|tests)/.*\\.(c|cpp)$)|(^.*/src/common/scDefinitions/.*\\.c$)")
+    CLANG_TIDY_FILES "(^.*/src/SerialConfigurator/(src|tests)/.*\\.(c|cpp)$)|(^.*/src/common/(scDefinitions|firmware_manifest)/.*\\.c$)")
 
 include(CPack)

@@ -29,17 +29,14 @@
  * field is parsed and exposed so a future ed25519 backend can hook in
  * without changing the caller surface.
  *
- * The parser is a tight hand-rolled JSON reader that only accepts the
- * structure above (top-level object, string keys, string values). It
- * deliberately does not handle nested objects, arrays, numeric values,
- * booleans, or null. Every other JSON construct is a parse error.
+ * The manifest accepts a top-level object with known, unique string fields.
  */
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#include "sc_crypto.h"
+#include <jb/sha256.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -65,6 +62,12 @@ extern "C" {
 /** @brief Maximum signature length (raw text, base64 or hex). */
 #define SC_MANIFEST_SIGNATURE_MAX 256u
 
+/** @brief Maximum size of a manifest file. */
+#define SC_MANIFEST_MAX_JSON_SIZE (64u * 1024u)
+
+/** @brief Maximum size of a firmware artifact. */
+#define SC_MANIFEST_MAX_ARTIFACT_SIZE (8u * 1024u * 1024u)
+
 /**
  * @brief Parse / verification status with a precise reason.
  *
@@ -89,7 +92,9 @@ typedef enum {
   SC_MANIFEST_ERR_HASH_BACKEND,
   SC_MANIFEST_ERR_ARTIFACT_HASH_MISMATCH,
   SC_MANIFEST_ERR_MODULE_MISMATCH,
-  SC_MANIFEST_ERR_SIGNATURE_NOT_SUPPORTED
+  SC_MANIFEST_ERR_SIGNATURE_NOT_SUPPORTED,
+  SC_MANIFEST_ERR_UF2_FILE_MISMATCH,
+  SC_MANIFEST_ERR_FILE_WRITE
 } sc_manifest_status_t;
 
 /** @brief Parsed manifest. All strings are NUL-terminated. */
@@ -100,7 +105,7 @@ typedef struct {
   /** Lowercase hex (always 64 chars), NUL-terminated. */
   char sha256_hex[SC_MANIFEST_SHA256_HEX_BUF_SIZE];
   /** Decoded SHA-256 bytes (computed from @ref sha256_hex at parse time). */
-  uint8_t sha256[SC_CRYPTO_SHA256_DIGEST_BYTES];
+  uint8_t sha256[JB_SHA256_DIGEST_BYTES];
   /** Optional UF2 filename (basename only, no path separators). */
   char uf2_file[SC_MANIFEST_UF2_FILE_MAX + 1u];
   bool has_uf2_file;
@@ -108,6 +113,15 @@ typedef struct {
   char signature[SC_MANIFEST_SIGNATURE_MAX + 1u];
   bool has_signature;
 } sc_manifest_t;
+
+/** @brief Atomically publish a manifest for the specified artifact. */
+sc_manifest_status_t sc_manifest_write(const char *path, const char *artifact,
+                                       const char *module, const char *version,
+                                       const char *build);
+
+/** @brief Require a declared UF2 basename that matches the given artifact. */
+sc_manifest_status_t sc_manifest_check_uf2_name(const sc_manifest_t *manifest,
+                                                const char *artifact);
 
 /**
  * @brief Translate a status code into a short human-readable token.

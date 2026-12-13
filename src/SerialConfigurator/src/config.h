@@ -22,10 +22,6 @@ extern "C" {
 /* Hard cap for flash-paths.json size (defense against malformed giant files).
  */
 #define SC_FLASH_PATHS_JSON_MAX_BYTES (64u * 1024u)
-/* Hard cap for manifest.json size accepted by the parser. */
-#define SC_MANIFEST_MAX_JSON_SIZE (64u * 1024u)
-/* Maximum firmware artifact size (UF2) loaded for hash verification. */
-#define SC_MANIFEST_MAX_ARTIFACT_SIZE (8u * 1024u * 1024u)
 
 /* ── Diagnostics ──────────────────────────────────────────────────── */
 

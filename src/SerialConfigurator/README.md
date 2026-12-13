@@ -319,8 +319,10 @@ details, and `sc_flash_tab.c`, `sc_values_tab.c`, `sc_map_tab.c`,
 `sc_tests_tab.c` and `sc_vp37_cal_tab.c` implement their respective views.
 
 `src/core/sc_core.c` coordinates discovery and sessions. `sc_transport.c`
-handles POSIX serial I/O. `sc_flash.c`, `sc_manifest.c`, `sc_gps.c`,
+handles POSIX serial I/O. `sc_flash.c`, `sc_gps.c`,
 `sc_tests.c` and `sc_vp37_cal.c` implement the corresponding operations;
 `sc_text.c` and
 `sc_time.c` provide shared text and timing helpers. `src/cli/sc_cli_main.c`
 dispatches commands to the adjacent command, selector and output modules.
+The manifest reader in `src/common/firmware_manifest` also serves the
+Fiesta bootstrap.

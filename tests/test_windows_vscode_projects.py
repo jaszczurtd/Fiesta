@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -373,6 +374,7 @@ class StageFromIndexTests(unittest.TestCase):
         self.git("add", "--", self.UNRELATED)
 
         hook = subprocess.run(["sh", ".githooks/pre-commit"], cwd=self.root,
+                              env={**os.environ, "GIT_INDEX_FILE": ".git/index"},
                               capture_output=True, text=True, check=False)
 
         self.assertEqual(hook.returncode, 0, hook.stdout + hook.stderr)

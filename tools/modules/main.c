@@ -66,6 +66,8 @@ static const char *option_value(int argc, char **argv, int *index,
   return argv[++*index];
 }
 static int run(int argc, char **argv) {
+  if (argc > 1 && strcmp(argv[1], "firmware") == 0)
+    return fm_firmware(argc - 2, argv + 2);
   bool check = false, json = false;
   const char *root = ".";
   const char *shared = NULL, *extra = NULL, *manifest = NULL;
@@ -85,7 +87,8 @@ static int run(int argc, char **argv) {
       manifest = value;
     else if (strcmp(argv[i], "--help") == 0) {
       puts("fiesta-modules [--repo-root PATH] [--check | --json | "
-           "--shared-files SET | --extra-sources MODULE [--manifest FILE]]");
+           "--shared-files SET | --extra-sources MODULE [--manifest FILE]]\n"
+           "fiesta-modules firmware --help");
       return 0;
     } else {
       fprintf(stderr, "error: unknown or incomplete argument: %s\n", argv[i]);

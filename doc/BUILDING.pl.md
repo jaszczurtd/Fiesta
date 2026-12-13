@@ -169,8 +169,10 @@ Przykład dla domyślnego obrazu ECU:
 ```
 
 Helper zapisuje `firmware.manifest.json` obok UF2 i sprawdza moduł, nazwę pliku
-oraz SHA-256. Odczytuje wersję i identyfikator buildu z `config.h` modułu;
-gdy nie są zdefiniowane jako literały, używa wartości domyślnych.
+oraz SHA-256 tym samym czytnikiem co SerialConfigurator. Odczytuje wersję
+i identyfikator buildu z `config.h` modułu. Gdy nie są zdefiniowane jako
+literały, używa wartości domyślnych. Przygotowanie manifestu wymaga CMake
+3.22 lub nowszego, kompilatorów C/C++ dla hosta i zarządzanych zależności HAL.
 [Protokół](../src/common/scDefinitions/PROTOCOL.pl.md#wgrywanie-firmware)
 opisuje wymagane pola i opcjonalny, nieweryfikowany podpis. Przygotowanie
 manifestu jest osobnym krokiem względem kompilacji i sprawdzania tożsamości USB.

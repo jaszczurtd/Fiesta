@@ -166,8 +166,11 @@ that UF2 changes. Example for the default ECU image:
 ```
 
 The helper writes `firmware.manifest.json` beside the UF2 and checks its module,
-filename and SHA-256. It reads version/build metadata from the module's
+filename and SHA-256 with the same manifest reader as SerialConfigurator.
+It reads version/build metadata from the module's
 `config.h`, with defaults when those values are not literal definitions.
+Manifest preparation requires CMake 3.22 or later, a host C/C++ toolchain
+and the managed HAL dependencies.
 The [protocol](../src/common/scDefinitions/PROTOCOL.md#flashing) describes
 required fields and the unverified optional signature. Manifest preparation
 is a separate step from compilation and from identity checks during upload.
