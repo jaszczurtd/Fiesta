@@ -1,31 +1,10 @@
-"""Check the Clocks GPS and EGT readouts drawn by the production gauge code."""
-
-from pathlib import Path
-import tempfile
-import unittest
-
-from native_build import run_clocks_harness
-
-ROOT = Path(__file__).resolve().parents[1]
-HAL = ROOT / "src/JaszczurHAL"
-MODULE = ROOT / "src/Clocks"
-
-
-class ClocksSimpleGaugeTests(unittest.TestCase):
-    def test_gps_link_and_egt_dpf_turns(self):
-        with tempfile.TemporaryDirectory(prefix="clocks-simple-gauges-") as temp:
-            build = Path(temp)
-            harness = build / "gauges.cpp"
-            harness.write_text(r'''
-#include "simpleGauge.h"
 #include "clocksState.h"
 #include "peripherials.h"
+#include "simpleGauge.h"
 #include <cassert>
-#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 
-const char *err = "ERR";
 float valueFields[F_LAST];
 
 // Module state seen by the gauges, set by each scenario.
@@ -62,17 +41,6 @@ bool hal_display_fill_circle(int x, int y, int r, uint16_t color) {
   (void)r;
   s_dot = color;
   return true;
-}
-int hal_display_prepare_text_v(char *text, size_t size, const char *format,
-                               va_list args) {
-  return vsnprintf(text, size, format, args);
-}
-int hal_display_prepare_text(char *text, size_t size, const char *format, ...) {
-  va_list args;
-  va_start(args, format);
-  const int length = vsnprintf(text, size, format, args);
-  va_end(args);
-  return length;
 }
 int hal_display_text_width(const char *text) { return (int)strlen(text) * 6; }
 bool hal_display_draw_circle(int, int, int, uint16_t) { return true; }
@@ -127,7 +95,7 @@ int main(void) {
     changeEGT();
     assert(strcmp(egtText(), "300") == 0);
   }
-  // A regeneration reported by a connected module stays only EGT too.
+  // Ignore a regeneration flag while the DPF module is disconnected.
   s_dpfRegenerating = true;
   changeEGT();
   assert(strcmp(egtText(), "300") == 0);
@@ -157,10 +125,3 @@ int main(void) {
   assert(strcmp(egtText(), "N/A") == 0);
   return 0;
 }
-''')
-            run_clocks_harness(ROOT, [MODULE / "simpleGauge.cpp", harness,
-                                      HAL / "src/hal/core/hal_math.cpp"], build)
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -49,3 +49,5 @@ Skrypt zatrzyma się, jeśli HAL zawiera lokalne zmiany.
 - [Galeria i zdjęcia stanowiska](doc/GALLERY.pl.md)
 
 Szczegóły zgodności sprzętu i granice walidacji opisuje [stan projektu](doc/STATUS.pl.md).
+
+Każda zmiana kodu wymaga oceny i walidacji bezpieczeństwa funkcjonalnego.

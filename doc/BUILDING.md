@@ -234,7 +234,7 @@ last step runs the VS Code generator with `--stage`: it regenerates the
 working-tree outputs from the working tree, then generates the outputs again
 from the staged sources and stages those that differ. A commit therefore holds
 VS Code files that match the sources it commits; unstaged changes, such as an
-edited `modules.json`, stay out of it. `scripts/configure_git_hooks.py`
+edited `modules.json`, stay out of it. `scripts/configure_git_hooks.cmake`
 configures that hook path on Linux, macOS or Windows. Keep generator changes and their required HAL revision
 together; see [dependency updates](../DEPENDENCIES.md).
 

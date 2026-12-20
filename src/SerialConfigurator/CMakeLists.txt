@@ -10,6 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(GNUInstallDirs)
+find_package(Threads REQUIRED)
 
 add_compile_options(-Wall -Wextra -Werror)
 add_compile_definitions(_POSIX_C_SOURCE=200809L)
@@ -190,6 +191,9 @@ target_link_libraries(serial_configurator_core
     PUBLIC
         fiesta_sc_definitions
         fiesta_firmware_manifest
+    PRIVATE
+        jb::host
+        Threads::Threads
 )
 
 target_compile_definitions(serial_configurator_core
@@ -324,6 +328,19 @@ if(BUILD_TESTING)
         tests/test_sc_transport_timeout.c
     )
 
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(serial-configurator-transport-pty-tests
+            tests/test_sc_transport_pty.c)
+        target_compile_definitions(serial-configurator-transport-pty-tests
+            PRIVATE _XOPEN_SOURCE=700)
+        target_link_libraries(serial-configurator-transport-pty-tests
+            PRIVATE serial_configurator_core)
+        add_test(NAME serial-configurator-transport-pty-tests
+            COMMAND serial-configurator-transport-pty-tests)
+        set_tests_properties(serial-configurator-transport-pty-tests
+            PROPERTIES TIMEOUT 12)
+    endif()
+
     add_executable(serial-configurator-cli-selectors-tests
         tests/test_sc_cli_selectors.c
         src/cli/sc_cli_selectors.c
@@ -388,7 +405,6 @@ if(BUILD_TESTING)
     # Phase 6.3 - BOOTSEL drive watcher. Uses pthread for the
     # mid-test mkdir worker and the public sc_flash API from
     # serial_configurator_core.
-    find_package(Threads REQUIRED)
     add_executable(serial-configurator-flash-bootsel-tests
         tests/test_sc_flash_bootsel.c
     )

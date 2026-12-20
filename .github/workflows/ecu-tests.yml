@@ -18,6 +18,7 @@ on:
       - "src/Clocks/**"
       - "src/Fiesta_clock/**"
       - "src/SerialConfigurator/**"
+      - "src/VP37TestBench/**"
       - ".github/workflows/ecu-tests.yml"
       - ".github/actions/pinned-cppcheck/**"
   pull_request:
@@ -37,6 +38,7 @@ on:
       - "src/Clocks/**"
       - "src/Fiesta_clock/**"
       - "src/SerialConfigurator/**"
+      - "src/VP37TestBench/**"
       - ".github/workflows/ecu-tests.yml"
       - ".github/actions/pinned-cppcheck/**"
   workflow_dispatch:
@@ -67,7 +69,7 @@ jobs:
           sudo apt-get install -y valgrind clang-tidy clang-tools
 
       - name: Test dependency initialization and project tooling
-        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+        run: cmake -P tests/check_tooling.cmake
 
       - name: Configure
         run: |

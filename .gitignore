@@ -6,6 +6,8 @@ NOW.md
 .claude/*
 **/build_*/
 Testing/*
+AGENTS.md
+CLAUDE.md
 
 # OS/editor noise
 .DS_Store

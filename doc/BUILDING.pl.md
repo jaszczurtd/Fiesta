@@ -236,7 +236,7 @@ ponownie. Na końcu uruchamia generator VS Code z `--stage`. Ten odtwarza pliki
 w drzewie roboczym z jego zawartości, potem generuje je ponownie ze źródeł
 dodanych do indeksu i dodaje te, które się różnią. Commit zawiera więc
 pliki VS Code zgodne ze źródłami, które zatwierdza. Niedodane zmiany, na
-przykład w `modules.json`, zostają poza nim. `scripts/configure_git_hooks.py`
+przykład w `modules.json`, zostają poza nim. `scripts/configure_git_hooks.cmake`
 konfiguruje ścieżkę hooka w Linuksie, macOS i Windows. Zmiany generatora utrzymuj razem z wymaganą przez
 nie wersją HAL; zobacz [aktualizację zależności](../DEPENDENCIES.pl.md).
 

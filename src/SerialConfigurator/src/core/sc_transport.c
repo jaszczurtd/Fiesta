@@ -2,28 +2,30 @@
 #include "../config.h"
 #include "sc_module_table.h"
 #include "sc_text.h"
+#include "sc_time.h"
 #include "sc_transport_timeout.h"
 
 #include "sc_protocol.h"
 #include <hal/serial/hal_serial_frame.h>
+#include <jb/filesystem.h>
+#include <jb/serial.h>
 
-#include <errno.h>
-#include <fcntl.h>
-#include <glob.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/select.h>
-#include <termios.h>
-#include <time.h>
-#include <unistd.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 /* ── Diagnostic logging ──────────────────────────────────────────────
  * Mirrors the [sc_flash] tracer in sc_flash.c so the operator can see
  * the auth -> reboot -> bootsel chain end-to-end without rebuilding.
  *
  * - `transport_log` is always-on, used for one-time/high-signal events:
- *   open(), close(), cache hit/miss/invalidate, retry-loop attempts.
+ *   open, close, cache hit/miss/invalidate, retry-loop attempts.
  * - `transport_log_v` prints noisy per-frame trace (every send/recv
  *   chunk) and is gated by the compile-time `SC_DEBUG_DEEP` macro
  *   defined in src/config.h. */
@@ -53,82 +55,70 @@ static void transport_log_v(const char *fmt, ...) {
 #endif
 
 typedef struct ScCachedPortEntry {
-  int fd;
+  jb_serial_t *port;
   uint16_t next_seq;
-  bool in_use;
   char device_path[SC_TRANSPORT_PATH_MAX];
 } ScCachedPortEntry;
 
 static ScCachedPortEntry s_cached_ports[SC_TRANSPORT_MAX_CACHED_PORTS];
 
-static bool configure_serial_port(int fd, char *error, size_t error_size) {
-  struct termios tty;
-  if (tcgetattr(fd, &tty) != 0) {
-    (void)snprintf(error, error_size, "tcgetattr failed: %s", strerror(errno));
-    return false;
-  }
-
-  tty.c_iflag &=
-      ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON);
-  tty.c_oflag &= ~OPOST;
-  tty.c_lflag &= ~(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
-
-  (void)cfsetispeed(&tty, B115200);
-  (void)cfsetospeed(&tty, B115200);
-
-  tty.c_cflag |= CLOCAL | CREAD;
-  tty.c_cflag &= ~HUPCL;
-  tty.c_cflag &= ~PARENB;
-  tty.c_cflag &= ~CSTOPB;
-  tty.c_cflag &= ~CSIZE;
-  tty.c_cflag |= CS8;
-#ifdef CRTSCTS
-  tty.c_cflag &= ~CRTSCTS;
+#ifdef _WIN32
+static SRWLOCK s_port_lock = SRWLOCK_INIT;
+#else
+static pthread_mutex_t s_port_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
-  tty.c_cc[VMIN] = 0;
-  tty.c_cc[VTIME] = 1;
 
-  if (tcsetattr(fd, TCSANOW, &tty) != 0) {
-    (void)snprintf(error, error_size, "tcsetattr failed: %s", strerror(errno));
-    return false;
-  }
-
-  if (tcflush(fd, TCIOFLUSH) != 0) {
-    (void)snprintf(error, error_size, "tcflush failed: %s", strerror(errno));
-    return false;
-  }
-
-  return true;
+static void lock_ports(void) {
+#ifdef _WIN32
+  AcquireSRWLockExclusive(&s_port_lock);
+#else
+  (void)pthread_mutex_lock(&s_port_lock);
+#endif
 }
 
-static bool write_all(int fd, const char *data, size_t len, char *error,
-                      size_t error_size) {
-  if (data == 0) {
-    sc_text_set_error(error, error_size,
-                      "internal error: write buffer is NULL");
+static void unlock_ports(void) {
+#ifdef _WIN32
+  ReleaseSRWLockExclusive(&s_port_lock);
+#else
+  (void)pthread_mutex_unlock(&s_port_lock);
+#endif
+}
+
+static void discard_input(jb_serial_t *port) {
+  char block[256];
+  size_t count = 0;
+  /* Discard queued data without waiting for a continually transmitting peer. */
+  for (size_t dropped = 0; dropped < 1024u * 1024u; dropped += count) {
+    if (jb_serial_read(port, block, sizeof(block), 0, &count) != HAL_OK ||
+        count == 0)
+      break;
+  }
+}
+
+static bool write_all(jb_serial_t *port, const char *data, size_t len,
+                      uint32_t timeout_ms, char *error, size_t error_size) {
+  const uint64_t started = sc_time_monotonic_ms();
+  if (started == 0) {
+    sc_text_set_error(error, error_size, "monotonic clock unavailable");
     return false;
   }
-
-  size_t written = 0u;
+  const uint64_t deadline = started + timeout_ms;
+  size_t written = 0;
   while (written < len) {
-    const ssize_t rc = write(fd, data + written, len - written);
-    if (rc < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-
-      (void)snprintf(error, error_size, "write failed: %s", strerror(errno));
+    const uint64_t now = sc_time_monotonic_ms();
+    size_t count = 0;
+    const hal_status_t status =
+        now != 0 && now < deadline
+            ? jb_serial_write(port, data + written, len - written,
+                              (uint32_t)(deadline - now), &count)
+            : HAL_ETIMEOUT;
+    if (status != HAL_OK) {
+      (void)snprintf(error, error_size, "write failed: %s",
+                     hal_status_to_string(status));
       return false;
     }
-
-    if (rc == 0) {
-      sc_text_set_error(error, error_size, "write failed: no bytes written");
-      return false;
-    }
-
-    written += (size_t)rc;
+    written += count;
   }
-
   return true;
 }
 
@@ -159,7 +149,7 @@ bool sc_transport_candidate_out_of_scope(const char *path) {
 }
 
 /**
- * Read framed `$SC,...*crc` lines from @p fd until either:
+ * Read framed `$SC,...*crc` lines from @p port until either:
  *   - one decodes successfully AND its sequence number equals @p expected_seq
  *     (in which case its inner payload is copied into @p payload_out and
  *     true is returned), or
@@ -169,7 +159,8 @@ bool sc_transport_candidate_out_of_scope(const char *path) {
  * dropped, as are frames with bad CRC or wrong seq. This is the strict
  * begins-with parser that replaces the previous substring-based extractors.
  */
-static bool read_framed_response_with_deadline(int fd, uint16_t expected_seq,
+static bool read_framed_response_with_deadline(jb_serial_t *port,
+                                               uint16_t expected_seq,
                                                int total_timeout_ms,
                                                char *payload_out,
                                                size_t payload_out_size,
@@ -180,10 +171,9 @@ static bool read_framed_response_with_deadline(int fd, uint16_t expected_seq,
     return false;
   }
 
-  struct timespec t_start;
-  if (clock_gettime(CLOCK_MONOTONIC, &t_start) != 0) {
-    (void)snprintf(error, error_size, "clock_gettime failed: %s",
-                   strerror(errno));
+  const uint64_t started = sc_time_monotonic_ms();
+  if (started == 0) {
+    sc_text_set_error(error, error_size, "monotonic clock unavailable");
     return false;
   }
 
@@ -222,18 +212,15 @@ static bool read_framed_response_with_deadline(int fd, uint16_t expected_seq,
   static const long FAIL_FAST_GRACE_MS = 60;
 
   while (1) {
-    struct timespec t_now;
-    if (clock_gettime(CLOCK_MONOTONIC, &t_now) != 0) {
-      (void)snprintf(error, error_size, "clock_gettime failed: %s",
-                     strerror(errno));
+    const uint64_t now = sc_time_monotonic_ms();
+    if (now == 0) {
+      sc_text_set_error(error, error_size, "monotonic clock unavailable");
       return false;
     }
-
-    const long elapsed_ms = (t_now.tv_sec - t_start.tv_sec) * 1000L +
-                            (t_now.tv_nsec - t_start.tv_nsec) / 1000000L;
-    if (elapsed_ms >= total_timeout_ms) {
+    if (now - started >= (uint64_t)total_timeout_ms) {
       break;
     }
+    const long elapsed_ms = (long)(now - started);
     if (fail_fast_deadline_ms >= 0 && elapsed_ms >= fail_fast_deadline_ms) {
       break;
     }
@@ -244,44 +231,21 @@ static bool read_framed_response_with_deadline(int fd, uint16_t expected_seq,
       if (left_ff < left_ms_long)
         left_ms_long = left_ff;
     }
-    const int left_ms = (int)left_ms_long;
-    const int wait_ms = left_ms > 100 ? 100 : left_ms;
-
-    fd_set read_fds;
-    FD_ZERO(&read_fds);
-    FD_SET(fd, &read_fds);
-
-    struct timeval timeout;
-    timeout.tv_sec = wait_ms / 1000;
-    timeout.tv_usec = (wait_ms % 1000) * 1000;
-
-    const int ready = select(fd + 1, &read_fds, NULL, NULL, &timeout);
-    if (ready < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-      (void)snprintf(error, error_size, "select failed: %s", strerror(errno));
-      return false;
-    }
-    if (ready == 0) {
-      continue;
-    }
-
     char chunk[64];
-    const ssize_t received = read(fd, chunk, sizeof(chunk));
-    if (received < 0) {
-      if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
-        continue;
-      }
-      (void)snprintf(error, error_size, "read failed: %s", strerror(errno));
-      return false;
-    }
-    if (received == 0) {
+    size_t received = 0;
+    const hal_status_t status = jb_serial_read(
+        port, chunk, sizeof(chunk), (uint32_t)left_ms_long, &received);
+    if (status == HAL_ETIMEOUT || status == HAL_EAGAIN) {
       continue;
     }
+    if (status != HAL_OK) {
+      (void)snprintf(error, error_size, "read failed: %s",
+                     hal_status_to_string(status));
+      return false;
+    }
 
-    bytes_seen += (size_t)received;
-    for (ssize_t i = 0; i < received; ++i) {
+    bytes_seen += received;
+    for (size_t i = 0; i < received; ++i) {
       const char c = chunk[i];
       if (c == '\r') {
         continue;
@@ -353,13 +317,7 @@ static bool read_framed_response_with_deadline(int fd, uint16_t expected_seq,
                * Subsequent corruptions only ever shrink
                * the window further (never extend it). */
               if (fail_fast_deadline_ms < 0) {
-                struct timespec t_ff;
-                if (clock_gettime(CLOCK_MONOTONIC, &t_ff) == 0) {
-                  const long ff_elapsed =
-                      (t_ff.tv_sec - t_start.tv_sec) * 1000L +
-                      (t_ff.tv_nsec - t_start.tv_nsec) / 1000000L;
-                  fail_fast_deadline_ms = ff_elapsed + FAIL_FAST_GRACE_MS;
-                }
+                fail_fast_deadline_ms = elapsed_ms + FAIL_FAST_GRACE_MS;
               }
             }
           } else {
@@ -408,39 +366,27 @@ static bool read_framed_response_with_deadline(int fd, uint16_t expected_seq,
   return false;
 }
 
-static bool open_and_configure_port(const char *device_path, int *fd,
+static bool open_and_configure_port(const char *device_path, jb_serial_t **port,
                                     char *error, size_t error_size) {
-  if (device_path == 0 || fd == 0) {
-    sc_text_set_error(error, error_size, "internal error: invalid arguments");
-    transport_log("open: rejected - null device_path or fd pointer");
-    return false;
+  hal_status_t status = jb_serial_open(device_path, 115200u, port);
+  if (status == HAL_OK) {
+#ifdef _WIN32
+    /* USB CDC firmware treats asserted DTR as an open host connection. */
+    status = jb_serial_set_lines(*port, true, false);
+#else
+    status = jb_serial_set_hangup(*port, false);
+#endif
+    if (status == HAL_OK) {
+      transport_log("open('%s') ok", device_path);
+      sc_time_sleep_ms(SC_TRANSPORT_OPEN_SETTLE_MS);
+      return true;
+    }
+    jb_serial_close(*port);
+    *port = NULL;
   }
-
-  *fd = open(device_path, O_RDWR | O_NOCTTY | O_NONBLOCK);
-  if (*fd < 0) {
-    const int e = errno;
-    (void)snprintf(error, error_size, "open(%.120s) failed: %.96s", device_path,
-                   strerror(e));
-    transport_log("open('%s') failed: errno=%d (%s)", device_path, e,
-                  strerror(e));
-    return false;
-  }
-  transport_log("open('%s') ok: fd=%d", device_path, *fd);
-
-  if (!configure_serial_port(*fd, error, error_size)) {
-    transport_log("configure_serial_port(fd=%d) failed: %s", *fd,
-                  error ? error : "(no buf)");
-    (void)close(*fd);
-    *fd = -1;
-    return false;
-  }
-
-  struct timeval settle_tv;
-  settle_tv.tv_sec = 0;
-  settle_tv.tv_usec = SC_TRANSPORT_OPEN_SETTLE_USEC;
-  (void)select(0, 0, 0, 0, &settle_tv);
-  (void)tcflush(*fd, TCIFLUSH);
-  return true;
+  (void)snprintf(error, error_size, "open(%.120s) failed: %s", device_path,
+                 hal_status_to_string(status));
+  return false;
 }
 
 static bool response_has_prefix(const char *response, const char *prefix) {
@@ -456,15 +402,12 @@ static void close_cached_port_slot(size_t slot) {
     return;
   }
 
-  if (s_cached_ports[slot].in_use && s_cached_ports[slot].fd >= 0) {
-    transport_log("cache slot=%zu close fd=%d path='%s'", slot,
-                  s_cached_ports[slot].fd, s_cached_ports[slot].device_path);
-    (void)close(s_cached_ports[slot].fd);
+  if (s_cached_ports[slot].port != NULL) {
+    transport_log("cache slot=%zu close path='%s'", slot,
+                  s_cached_ports[slot].device_path);
+    jb_serial_close(s_cached_ports[slot].port);
   }
-
-  s_cached_ports[slot].in_use = false;
-  s_cached_ports[slot].fd = -1;
-  s_cached_ports[slot].device_path[0] = '\0';
+  s_cached_ports[slot] = (ScCachedPortEntry){0};
 }
 
 /**
@@ -472,7 +415,7 @@ static void close_cached_port_slot(size_t slot) {
  * slot whose device path is no longer present (module unplugged or
  * renumbered), keep the rest. This preserves warm-cache fast-path
  * detection across repeated `list_candidates()` calls without leaking
- * stale fds for genuinely-disconnected devices.
+ * stale handles for genuinely-disconnected devices.
  */
 static void
 reconcile_cached_ports_with_list(const ScTransportCandidateList *list) {
@@ -480,7 +423,7 @@ reconcile_cached_ports_with_list(const ScTransportCandidateList *list) {
     return;
   }
   for (size_t i = 0u; i < SC_TRANSPORT_MAX_CACHED_PORTS; ++i) {
-    if (!s_cached_ports[i].in_use) {
+    if (s_cached_ports[i].port == NULL) {
       continue;
     }
     bool still_present = false;
@@ -491,10 +434,8 @@ reconcile_cached_ports_with_list(const ScTransportCandidateList *list) {
       }
     }
     if (!still_present) {
-      transport_log("reconcile: dropping cached slot=%zu fd=%d "
-                    "path='%s' (no longer in candidate list - "
-                    "device unplugged or by-id symlink gone)",
-                    i, s_cached_ports[i].fd, s_cached_ports[i].device_path);
+      transport_log("reconcile: dropping cached slot=%zu path='%s'", i,
+                    s_cached_ports[i].device_path);
       close_cached_port_slot(i);
     }
   }
@@ -506,7 +447,7 @@ static int find_cached_port_slot(const char *device_path) {
   }
 
   for (size_t i = 0u; i < SC_TRANSPORT_MAX_CACHED_PORTS; ++i) {
-    if (!s_cached_ports[i].in_use) {
+    if (s_cached_ports[i].port == NULL) {
       continue;
     }
 
@@ -520,7 +461,7 @@ static int find_cached_port_slot(const char *device_path) {
 
 static int find_free_cached_port_slot(void) {
   for (size_t i = 0u; i < SC_TRANSPORT_MAX_CACHED_PORTS; ++i) {
-    if (!s_cached_ports[i].in_use) {
+    if (s_cached_ports[i].port == NULL) {
       return (int)i;
     }
   }
@@ -538,34 +479,18 @@ static void invalidate_cached_port(const char *device_path) {
   }
 }
 
-static bool acquire_cached_port(const char *device_path, int *fd,
+static bool acquire_cached_port(const char *device_path, jb_serial_t **port,
                                 size_t *slot_out, char *error,
                                 size_t error_size) {
-  if (device_path == NULL || fd == NULL) {
-    sc_text_set_error(error, error_size,
-                      "internal error: invalid cached-port arguments");
-    return false;
-  }
-
   int slot = find_cached_port_slot(device_path);
   if (slot >= 0) {
-    if (s_cached_ports[slot].fd >= 0) {
-      transport_log_v("cache hit slot=%d fd=%d path='%s'", slot,
-                      s_cached_ports[slot].fd, device_path);
-      *fd = s_cached_ports[slot].fd;
-      if (slot_out != NULL) {
-        *slot_out = (size_t)slot;
-      }
-      return true;
-    }
-
-    transport_log("cache slot=%d stale (fd<0) for path='%s' - reopening", slot,
-                  device_path);
-    close_cached_port_slot((size_t)slot);
+    transport_log_v("cache hit slot=%d path='%s'", slot, device_path);
+    *port = s_cached_ports[slot].port;
+    *slot_out = (size_t)slot;
+    return true;
   }
 
-  int opened_fd = -1;
-  if (!open_and_configure_port(device_path, &opened_fd, error, error_size)) {
+  if (!open_and_configure_port(device_path, port, error, error_size)) {
     return false;
   }
 
@@ -577,17 +502,12 @@ static bool acquire_cached_port(const char *device_path, int *fd,
     slot = 0;
   }
 
-  s_cached_ports[slot].in_use = true;
-  s_cached_ports[slot].fd = opened_fd;
+  s_cached_ports[slot].port = *port;
   s_cached_ports[slot].next_seq = 1u;
   sc_text_copy(s_cached_ports[slot].device_path,
                sizeof(s_cached_ports[slot].device_path), device_path);
-  transport_log("cache install slot=%d fd=%d path='%s'", slot, opened_fd,
-                device_path);
-  *fd = opened_fd;
-  if (slot_out != NULL) {
-    *slot_out = (size_t)slot;
-  }
+  transport_log("cache install slot=%d path='%s'", slot, device_path);
+  *slot_out = (size_t)slot;
   return true;
 }
 
@@ -608,10 +528,10 @@ static uint16_t allocate_next_seq(size_t slot) {
 /**
  * Send a single framed request and wait for the matching framed response.
  */
-static bool framed_exchange_on_fd(int fd, uint16_t seq, const char *inner,
-                                  int timeout_ms, char *response,
-                                  size_t response_size, char *error,
-                                  size_t error_size) {
+static bool framed_exchange(jb_serial_t *port, uint16_t seq, const char *inner,
+                            int timeout_ms, char *response,
+                            size_t response_size, char *error,
+                            size_t error_size) {
   char framed_line[HAL_SERIAL_FRAME_LINE_MAX + 2u];
   size_t framed_len = 0u;
   if (!hal_serial_frame_encode(seq, inner, framed_line,
@@ -622,25 +542,26 @@ static bool framed_exchange_on_fd(int fd, uint16_t seq, const char *inner,
   framed_line[framed_len] = '\n';
   framed_line[framed_len + 1u] = '\0';
 
-  (void)tcflush(fd, TCIFLUSH);
+  discard_input(port);
 
-  if (!write_all(fd, framed_line, framed_len + 1u, error, error_size)) {
+  if (!write_all(port, framed_line, framed_len + 1u, (uint32_t)timeout_ms,
+                 error, error_size)) {
     return false;
   }
 
-  return read_framed_response_with_deadline(fd, seq, timeout_ms, response,
+  return read_framed_response_with_deadline(port, seq, timeout_ms, response,
                                             response_size, error, error_size);
 }
 
-static bool send_hello_bootstrap_on_fd(int fd, size_t cache_slot,
-                                       int timeout_ms, char *error,
-                                       size_t error_size) {
+static bool send_hello_bootstrap(jb_serial_t *port, size_t cache_slot,
+                                 int timeout_ms, char *error,
+                                 size_t error_size) {
   char hello_response[SC_TRANSPORT_RESPONSE_MAX];
   hello_response[0] = '\0';
 
   const uint16_t seq = allocate_next_seq(cache_slot);
-  if (!framed_exchange_on_fd(fd, seq, "HELLO", timeout_ms, hello_response,
-                             sizeof(hello_response), error, error_size)) {
+  if (!framed_exchange(port, seq, "HELLO", timeout_ms, hello_response,
+                       sizeof(hello_response), error, error_size)) {
     return false;
   }
 
@@ -653,14 +574,82 @@ static bool send_hello_bootstrap_on_fd(int fd, size_t cache_slot,
   return true;
 }
 
-static bool send_sc_command_on_fd(int fd, size_t cache_slot,
-                                  const char *command_inner, int timeout_ms,
-                                  char *response, size_t response_size,
-                                  char *error, size_t error_size) {
+static bool send_sc_command_on_port(jb_serial_t *port, size_t cache_slot,
+                                    const char *command_inner, int timeout_ms,
+                                    char *response, size_t response_size,
+                                    char *error, size_t error_size) {
   const uint16_t seq = allocate_next_seq(cache_slot);
-  return framed_exchange_on_fd(fd, seq, command_inner, timeout_ms, response,
-                               response_size, error, error_size);
+  return framed_exchange(port, seq, command_inner, timeout_ms, response,
+                         response_size, error, error_size);
 }
+
+/* Preserve the sorted prefix of the list when there are more candidates than
+ * the caller can hold. Filesystem and USB enumeration order can vary. */
+static void insert_candidate(ScTransportCandidateList *list, const char *path) {
+  size_t slot = 0;
+  while (slot < list->count && strcmp(list->paths[slot], path) < 0) {
+    ++slot;
+  }
+  if (slot < list->count && strcmp(list->paths[slot], path) == 0) {
+    return;
+  }
+  if (list->count < SC_TRANSPORT_MAX_CANDIDATES) {
+    ++list->count;
+  } else {
+    list->truncated = true;
+    if (slot == list->count) {
+      return;
+    }
+  }
+  if (slot + 1 < list->count) {
+    memmove(list->paths[slot + 1], list->paths[slot],
+            (list->count - slot - 1) * sizeof(list->paths[0]));
+  }
+  sc_text_copy(list->paths[slot], sizeof(list->paths[slot]), path);
+}
+
+#ifdef _WIN32
+static hal_status_t collect_candidate(void *context,
+                                      const jb_serial_port_info_t *port) {
+  const char *product = port->bus_description;
+  if (!port->has_vid || !port->has_pid || port->device == NULL ||
+      port->device[0] == '\0' || product == NULL ||
+      strncmp(product, "Fiesta ", sizeof("Fiesta ") - 1) != 0 ||
+      strlen(product) >= SC_TRANSPORT_PATH_MAX ||
+      strlen(port->device) >= SC_TRANSPORT_PATH_MAX) {
+    return HAL_OK;
+  }
+  char by_id_hint[SC_TRANSPORT_PATH_MAX];
+  sc_text_copy(by_id_hint, sizeof(by_id_hint), product);
+  for (char *p = by_id_hint; *p != '\0'; ++p) {
+    if (*p == ' ') {
+      *p = '_';
+    }
+  }
+  if (!sc_transport_candidate_out_of_scope(by_id_hint)) {
+    insert_candidate(context, port->device);
+  }
+  return HAL_OK;
+}
+#else
+static hal_status_t collect_candidate(void *context, const char *name,
+                                      const jb_fs_info_t *info) {
+  if (info->kind != JB_FS_LINK ||
+      strncmp(name, SC_TRANSPORT_BY_ID_PREFIX,
+              sizeof(SC_TRANSPORT_BY_ID_PREFIX) - 1) != 0 ||
+      sc_transport_candidate_out_of_scope(name)) {
+    return HAL_OK;
+  }
+  char path[SC_TRANSPORT_PATH_MAX];
+  size_t required = 0;
+  const hal_status_t status = jb_fs_path_join(
+      SC_TRANSPORT_BY_ID_DIRECTORY, name, path, sizeof(path), &required);
+  if (status == HAL_OK) {
+    insert_candidate(context, path);
+  }
+  return status;
+}
+#endif
 
 static bool default_list_candidates(void *context,
                                     ScTransportCandidateList *list, char *error,
@@ -672,51 +661,21 @@ static bool default_list_candidates(void *context,
     return false;
   }
 
-  /* Do NOT blow away the cache here. Detection runs are expected to be
-   * idempotent (Detect button can be pressed repeatedly), and re-opening
-   * every port costs ~100 ms of CDC settle time per module. The cache is
-   * reconciled below against the fresh glob output so genuinely-removed
-   * devices still get their fds closed. */
-
-  list->count = 0u;
-  list->truncated = false;
-  for (size_t i = 0u; i < SC_TRANSPORT_MAX_CANDIDATES; ++i) {
-    list->paths[i][0] = '\0';
+  memset(list, 0, sizeof(*list));
+#ifdef _WIN32
+  const hal_status_t status = jb_serial_visit(collect_candidate, list);
+#else
+  hal_status_t status =
+      jb_fs_list_utf8(SC_TRANSPORT_BY_ID_DIRECTORY, collect_candidate, list);
+  if (status == HAL_ENOENT) {
+    status = HAL_OK;
   }
-
-  glob_t devices;
-  memset(&devices, 0, sizeof(devices));
-
-  const int glob_rc = glob(SC_TRANSPORT_GLOB_PATTERN, 0, 0, &devices);
-  if (glob_rc == GLOB_NOMATCH) {
-    globfree(&devices);
-    return true;
-  }
-
-  if (glob_rc != 0) {
-    (void)snprintf(error, error_size, "device scan failed (glob rc=%d)",
-                   glob_rc);
-    globfree(&devices);
+#endif
+  if (status != HAL_OK) {
+    (void)snprintf(error, error_size, "device scan failed: %s",
+                   hal_status_to_string(status));
     return false;
   }
-
-  for (size_t i = 0u; i < devices.gl_pathc; ++i) {
-    if (sc_transport_candidate_out_of_scope(devices.gl_pathv[i])) {
-      transport_log("candidate skip path='%s': board is out of scope",
-                    devices.gl_pathv[i]);
-      continue;
-    }
-    if (list->count >= SC_TRANSPORT_MAX_CANDIDATES) {
-      list->truncated = true;
-      break;
-    }
-
-    sc_text_copy(list->paths[list->count], sizeof(list->paths[list->count]),
-                 devices.gl_pathv[i]);
-    list->count++;
-  }
-
-  globfree(&devices);
   reconcile_cached_ports_with_list(list);
   return true;
 }
@@ -755,12 +714,12 @@ static bool default_send_hello(void *context, const char *device_path,
 
   transport_log_v("HELLO begin path='%s'", device_path);
   for (int attempt = 0; attempt < SC_TRANSPORT_HELLO_ATTEMPTS; ++attempt) {
-    int fd = -1;
+    jb_serial_t *port = NULL;
     size_t slot = 0u;
     bool success = false;
 
     do {
-      if (!acquire_cached_port(device_path, &fd, &slot, last_error,
+      if (!acquire_cached_port(device_path, &port, &slot, last_error,
                                sizeof(last_error))) {
         break;
       }
@@ -769,9 +728,8 @@ static bool default_send_hello(void *context, const char *device_path,
                                             : SC_TRANSPORT_RETRY_TIMEOUT_MS;
 
       const uint16_t seq = allocate_next_seq(slot);
-      if (!framed_exchange_on_fd(fd, seq, "HELLO", timeout_ms, response,
-                                 response_size, last_error,
-                                 sizeof(last_error))) {
+      if (!framed_exchange(port, seq, "HELLO", timeout_ms, response,
+                           response_size, last_error, sizeof(last_error))) {
         break;
       }
 
@@ -789,9 +747,7 @@ static bool default_send_hello(void *context, const char *device_path,
     invalidate_cached_port(device_path);
 
     if (attempt + 1 < SC_TRANSPORT_HELLO_ATTEMPTS) {
-      struct timeval retry_pause = {.tv_sec = 0,
-                                    .tv_usec = SC_TRANSPORT_RETRY_PAUSE_USEC};
-      (void)select(0, NULL, NULL, NULL, &retry_pause);
+      sc_time_sleep_ms(SC_TRANSPORT_RETRY_PAUSE_MS);
     }
   }
 
@@ -836,20 +792,20 @@ static bool default_send_sc_command(void *context, const char *device_path,
 
   transport_log_v("SC '%s' begin path='%s'", inner, device_path);
   for (int attempt = 0; attempt < SC_TRANSPORT_SC_ATTEMPTS; ++attempt) {
-    int fd = -1;
+    jb_serial_t *port = NULL;
     size_t slot = 0u;
     bool success = false;
     const int timeout_ms = sc_transport_command_timeout_ms(inner, attempt);
 
     do {
-      if (!acquire_cached_port(device_path, &fd, &slot, last_error,
+      if (!acquire_cached_port(device_path, &port, &slot, last_error,
                                sizeof(last_error))) {
         break;
       }
 
-      if (!send_sc_command_on_fd(fd, slot, inner, timeout_ms, response,
-                                 response_size, last_error,
-                                 sizeof(last_error))) {
+      if (!send_sc_command_on_port(port, slot, inner, timeout_ms, response,
+                                   response_size, last_error,
+                                   sizeof(last_error))) {
         break;
       }
 
@@ -858,18 +814,16 @@ static bool default_send_sc_command(void *context, const char *device_path,
         break;
       }
 
-      transport_log("SC '%s' got HELLO_REQUIRED - re-handshaking on fd=%d",
-                    inner, fd);
-      /* Module forgot HELLO (re-enumeration / reset) - re-handshake
-       * and retry the same command on the same fd. */
-      if (!send_hello_bootstrap_on_fd(fd, slot, timeout_ms, last_error,
-                                      sizeof(last_error))) {
+      transport_log("SC '%s' got HELLO_REQUIRED on '%s'", inner, device_path);
+      /* A reset can clear the device session while the port stays open. */
+      if (!send_hello_bootstrap(port, slot, timeout_ms, last_error,
+                                sizeof(last_error))) {
         break;
       }
 
-      if (!send_sc_command_on_fd(fd, slot, inner, timeout_ms, response,
-                                 response_size, last_error,
-                                 sizeof(last_error))) {
+      if (!send_sc_command_on_port(port, slot, inner, timeout_ms, response,
+                                   response_size, last_error,
+                                   sizeof(last_error))) {
         break;
       }
 
@@ -893,9 +847,7 @@ static bool default_send_sc_command(void *context, const char *device_path,
     invalidate_cached_port(device_path);
 
     if (attempt + 1 < SC_TRANSPORT_SC_ATTEMPTS) {
-      struct timeval retry_pause = {.tv_sec = 0,
-                                    .tv_usec = SC_TRANSPORT_RETRY_PAUSE_USEC};
-      (void)select(0, NULL, NULL, NULL, &retry_pause);
+      sc_time_sleep_ms(SC_TRANSPORT_RETRY_PAUSE_MS);
     }
   }
 
@@ -946,8 +898,14 @@ bool sc_transport_list_candidates(const ScTransport *transport,
     return false;
   }
 
-  return transport->ops->list_candidates(transport->context, list, error,
-                                         error_size);
+  const bool uses_default = transport->ops == &k_default_ops;
+  if (uses_default)
+    lock_ports();
+  const bool result = transport->ops->list_candidates(transport->context, list,
+                                                      error, error_size);
+  if (uses_default)
+    unlock_ports();
+  return result;
 }
 
 bool sc_transport_resolve_device_path(const ScTransport *transport,
@@ -978,8 +936,15 @@ bool sc_transport_send_hello(const ScTransport *transport,
     return false;
   }
 
-  return transport->ops->send_hello(transport->context, device_path, response,
-                                    response_size, error, error_size);
+  const bool uses_default = transport->ops == &k_default_ops;
+  if (uses_default)
+    lock_ports();
+  const bool result =
+      transport->ops->send_hello(transport->context, device_path, response,
+                                 response_size, error, error_size);
+  if (uses_default)
+    unlock_ports();
+  return result;
 }
 
 bool sc_transport_send_sc_command(const ScTransport *transport,
@@ -993,7 +958,13 @@ bool sc_transport_send_sc_command(const ScTransport *transport,
     return false;
   }
 
-  return transport->ops->send_sc_command(transport->context, device_path,
-                                         command, response, response_size,
-                                         error, error_size);
+  const bool uses_default = transport->ops == &k_default_ops;
+  if (uses_default)
+    lock_ports();
+  const bool result = transport->ops->send_sc_command(
+      transport->context, device_path, command, response, response_size, error,
+      error_size);
+  if (uses_default)
+    unlock_ports();
+  return result;
 }

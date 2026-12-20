@@ -48,3 +48,5 @@ to select the HAL revision recorded by Fiesta; it stops if HAL has local changes
 - [Gallery and bench photos](doc/GALLERY.md)
 
 See [project status](doc/STATUS.md) for hardware compatibility and validation limits.
+
+All code changes require a functional safety assessment and validation.

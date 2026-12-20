@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -10,17 +11,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from native_build import compiler_for_source
+from native_build import compiler_for_source, jh_command, run_command
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HAL_ROOT = REPO_ROOT / "src" / "JaszczurHAL"
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-sys.path.insert(0, str(HAL_ROOT / "scripts"))
-sys.path.append(str(HAL_ROOT))
 
 import fiesta_modules  # noqa: E402
-import project_config  # noqa: E402
-from vscode.runtime import jh_vscode  # noqa: E402
 
 
 class ModuleConfigurationTests(unittest.TestCase):
@@ -69,21 +66,25 @@ class ModuleConfigurationTests(unittest.TestCase):
         for module in fiesta_modules.load().firmware():
             path = REPO_ROOT / "src" / module.name / ".vscode" / "jaszczurhal.project.json"
             with self.subTest(module=module.name):
-                self.assertEqual([], jh_vscode.manifest_configuration_findings(path))
+                result = run_command(jh_command(
+                    HAL_ROOT, "config", "manifest", "--file", str(path), "--json"))
+                self.assertEqual([], json.loads(result.stdout)["findings"])
 
     def test_ecu_bench_variant_enables_the_functional_tests(self) -> None:
-        header = REPO_ROOT / "src" / "ECU" / project_config.HEADER_NAME
-        variants = project_config.read_project_config(header).variants
-        self.assertEqual([("BENCH", ("ECU_FUNCTIONAL_TESTS_ENABLED=1",))],
-                         [(variant.id, variant.definitions) for variant in variants])
+        header = REPO_ROOT / "src" / "ECU" / "hal_project_config.h"
+        result = run_command(jh_command(
+            HAL_ROOT, "config", "inspect", "--header", str(header), "--json"))
+        variants = json.loads(result.stdout)["variants"]
+        self.assertEqual([("BENCH", ["ECU_FUNCTIONAL_TESTS_ENABLED=1"])],
+                         [(variant["id"], variant["definitions"]) for variant in variants])
 
     def test_effective_feature_lint_passes(self) -> None:
         # The "Validate HAL feature configuration" step of the firmware
         # workflow; test_module_registry keeps its roots equal to these.
-        command = [sys.executable, str(HAL_ROOT / "scripts" / "generate_hal_features.py"),
-                   "--lint", "--effective"]
+        command = jh_command(HAL_ROOT, "feature", "lint", "--root", str(HAL_ROOT),
+                             "--effective")
         for root in [module.name for module in fiesta_modules.load().ci()] + ["common"]:
-            command += ["--input-root", f"src/{root}"]
+            command += ["--input-root", str(REPO_ROOT / "src" / root)]
         with tempfile.TemporaryDirectory(prefix="fiesta-features-") as temp:
             command += ["--resolution-output", str(Path(temp) / "resolution.json")]
             result = subprocess.run(command, cwd=REPO_ROOT, capture_output=True,

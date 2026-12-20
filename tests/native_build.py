@@ -2,14 +2,18 @@
 
 import os
 import subprocess
-import sys
+
+
+def jh_command(hal, *arguments):
+    """Run a native command through the pinned HAL's bootstrap."""
+    launcher = ([str(hal / "scripts" / "jh")] if os.name != "nt" else
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                 str(hal / "scripts" / "jh.ps1")])
+    return [*launcher, *arguments]
 
 
 def hardware_command(hal, action):
-    """Use the pinned HAL's bootstrap and native hardware command."""
-    sys.path.insert(0, str(hal / "scripts"))
-    from project_config import jh_executable
-    return [jh_executable(), "hardware", action, "--root", str(hal)]
+    return jh_command(hal, "hardware", action, "--root", str(hal))
 
 
 def compiler_for_source(source):

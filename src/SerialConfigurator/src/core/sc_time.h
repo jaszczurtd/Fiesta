@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-/** @brief Milliseconds of CLOCK_MONOTONIC; 0 when the clock fails. */
+/** @brief Milliseconds from the host monotonic clock, or 0 on failure. */
 uint64_t sc_time_monotonic_ms(void);
 
 /** @brief Sleep for @p ms; a signal may end it early. */

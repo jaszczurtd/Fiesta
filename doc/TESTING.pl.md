@@ -101,13 +101,20 @@ kod C++ korzysta z C++17. Wrapper cppcheck wymaga powłoki Unix, dlatego
 ten natywny build wyłącza jego target. Analizę statyczną i pozostałe moduły
 hostowe sprawdza pełna bramka na Linuksie.
 
-Same testy wyświetlacza i czasu Fiesta_clock uruchomisz poleceniem:
+Testy narzędzi uruchomisz przez `cmake -P tests/check_tooling.cmake`. Poniższe
+polecenia uruchamiają tylko testy wyświetlacza i czasu Fiesta_clock.
 
 ```bash
-python3 -m unittest discover -s tests -p 'test_clock_*.py' -v
+cmake -S tests -B .build/tooling-tests -DCMAKE_BUILD_TYPE=Release
+cmake --build .build/tooling-tests --parallel 4
+ctest --test-dir .build/tooling-tests --output-on-failure -R '^clock_'
 ```
 
 ## Sprawdzenie aktualizacji HAL
+
+Aby sprawdzić inny HAL, przygotuj odrębną kopię Fiesty z wybraną wersją
+w `src/JaszczurHAL`. Testy sprawdzają, czy `FIESTA_HAL_ROOT` oraz
+`jaszczurhal.root` w modułach wskazują ten sam katalog.
 
 Postępuj według [DEPENDENCIES.pl.md](../DEPENDENCIES.pl.md). Oprócz bramki
 hostowej zbuduj release i debug **każdego modułu firmware** z `modules.json`,
@@ -122,7 +129,7 @@ Rejestr [`modules.json`](../modules.json) wyznacza listy lokalnych buildów
 firmware i testów hostowych. Moduły firmware z polem `hostTests` używają mocka
 HAL i testów kompilowanych jako C++; SerialConfigurator ma własny projekt
 w C. Fiesta_clock ma buildy firmware oraz test wyświetlacza uruchamiany
-przez główny zestaw testów Pythona. Kompiluje on kod ekranów, renderer HAL
+przez CTest. Kompiluje on kod ekranów, renderer HAL
 i sterownik SSD1306 z symulowaną obsługą wejść/wyjść. Model pamięci
 kontrolera interpretuje adresowanie i zapis danych I²C, a obrazy znaków
 w obu rozmiarach są porównywane z zapisami ze starego sterownika. Testy
@@ -144,7 +151,7 @@ oraz Valgrindzie razem z testami ECU. Narzędzie można też budować osobno.
 
 | Workflow | Kontrole |
 |---|---|
-| [ecu-tests.yml](../.github/workflows/ecu-tests.yml) | Kompilacja ECU, testy, cppcheck, Valgrind i clang-tidy; testy Pythona z katalogu głównego, także po zmianach w modułach, które czytają. |
+| [ecu-tests.yml](../.github/workflows/ecu-tests.yml) | Kompilacja ECU, testy, cppcheck, Valgrind i clang-tidy; testy CTest z katalogu głównego, także po zmianach w modułach, które czytają. |
 | [clocks-tests.yml](../.github/workflows/clocks-tests.yml), [adjustometer-tests.yml](../.github/workflows/adjustometer-tests.yml) | Kompilacja modułu, testy, Valgrind i clang-tidy. |
 | [serial-configurator-tests.yml](../.github/workflows/serial-configurator-tests.yml) | Kompilacja GUI/CLI, testy, Valgrind i clang-tidy. |
 | [firmware-build-scripts.yml](../.github/workflows/firmware-build-scripts.yml) | Release/debug modułów firmware wybranych do CI. |
@@ -158,7 +165,7 @@ nowsze wydanie Ubuntu wymaga zmiany `runs-on`.
 
 Filtry ścieżek w workflow wybierają przebiegi po zmianach modułu, kodu
 współdzielonego, narzędzi lub wskaźnika HAL.
-[`tests/test_module_registry.py`](../tests/test_module_registry.py) porównuje
+[`tests/test_module_registry.cmake`](../tests/test_module_registry.cmake) porównuje
 listy modułów z rejestrem. Wgrywanie na urządzenie wymaga ręcznego sprawdzenia;
 udana kompilacja nie potwierdza zachowania sprzętu.
 

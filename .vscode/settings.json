@@ -5,5 +5,6 @@
     "task.allowAutomaticTasks": "on",
     "C_Cpp.files.exclude": {
         "**/.build": true
-    }
+    },
+    "cmake.sourceDirectory": "/home/jaszczurtd/development/projects_git/Fiesta/tests"
 }

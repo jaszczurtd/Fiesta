@@ -2,6 +2,14 @@
 set -eu
 
 commit_msg_file="$1"
+repo_root=$(git rev-parse --show-toplevel)
+hal_root=${JASZCZURHAL_ROOT:-$repo_root/src/JaszczurHAL}
+if [ -f "$hal_root/tools/jh/src/jh_hook_text.c" ]; then
+    hal_root=$(cd "$hal_root" && pwd -P)
+    . "$hal_root/.githooks/jh-native"
+    executable=$(jh_hook_executable "$hal_root")
+    exec "$executable" repository check-message --file "$commit_msg_file"
+fi
 
 # Normalize problematic UTF-8 punctuation in the commit message itself.
 # Use byte sequences so this works even when Perl does not decode input

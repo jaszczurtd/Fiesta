@@ -14,14 +14,20 @@ Pracuj w `src/SerialConfigurator`. W Linuksie zgodnym z Debianem zainstaluj:
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential cmake pkg-config libgtk-4-dev dpkg-dev
+sudo apt install -y build-essential cmake pkg-config libgtk-4-dev dpkg-dev python3
 ```
 
 `libshumate-dev` włącza mapę OpenStreetMap; bez niego karta mapy wyświetla
 informację zastępczą. `valgrind`, `clang-tidy` i `clang-tools` umożliwiają
 lokalne kontrole jakości. Instaluje je również [setup Fiesty](../../doc/BUILDING.pl.md).
 
+Po inicjalizacji submodułu JaszczurHAL przygotuj wymaganą przez niego wersję
+jhbase przed konfiguracją SerialConfiguratora. Jeśli używasz osobnego checkoutu
+HAL, uruchom z niego skrypt `scripts/ensure_jhbase.sh` i wskaż ten sam katalog
+przez `SC_JASZCZURHAL_DIR`.
+
 ```bash
+bash ../JaszczurHAL/scripts/ensure_jhbase.sh
 cmake -S . -B build
 cmake --build build
 ./build/serial-configurator
@@ -314,8 +320,10 @@ VS Code (`~/.config/Code/User/keybindings.json` w Linuksie).
 szczegóły, a `sc_flash_tab.c`, `sc_values_tab.c`, `sc_map_tab.c`,
 `sc_tests_tab.c` i `sc_vp37_cal_tab.c` implementują odpowiednie widoki.
 
-`src/core/sc_core.c` koordynuje wykrywanie i sesje. `sc_transport.c` obsługuje
-porty POSIX. `sc_flash.c`, `sc_gps.c`, `sc_tests.c`
+`src/core/sc_core.c` koordynuje wykrywanie i sesje. `sc_transport.c` korzysta
+z portów szeregowych jhbase. Na Linuksie wykrywa moduły przez
+`/dev/serial/by-id`, a transport Win32 wybiera porty COM według nazwy produktu
+USB. `sc_flash.c`, `sc_gps.c`, `sc_tests.c`
 i `sc_vp37_cal.c` implementują odpowiednie operacje, a `sc_text.c` i `sc_time.c` współdzielone
 funkcje tekstowe i czasowe. `src/cli/sc_cli_main.c` kieruje polecenia do
 sąsiednich modułów obsługi poleceń, wyboru urządzenia i formatowania wyników.

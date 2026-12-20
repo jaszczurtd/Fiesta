@@ -68,8 +68,8 @@ jobs:
       - name: Validate HAL feature configuration
         if: matrix.module == 'ECU'
         run: |
-          python3 src/JaszczurHAL/scripts/generate_hal_features.py \
-            --lint --effective \
+          src/JaszczurHAL/scripts/jh feature lint --root src/JaszczurHAL \
+            --effective \
             --input-root src/ECU --input-root src/Clocks \
             --input-root src/Adjustometer \
             --input-root src/Fiesta_clock --input-root src/SerialConfigurator \

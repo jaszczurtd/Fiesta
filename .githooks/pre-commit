@@ -1,5 +1,5 @@
-#!/bin/sh
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
@@ -85,7 +85,12 @@ sync_staged_hal_jhbase() (
         hook_error "JHBASE_DIR must stay inside the managed checkout at $hal_dir."
     if [ ! -e "$jhbase_dir" ]; then
         echo "[pre-commit] Preparing pinned jhbase $jhbase_ref..."
-        run_python "$hal_dir/scripts/component_manager.py" component jhbase --repo-root "$hal_dir"
+        if [ -f "$hal_dir/scripts/jh_components.cmake" ]; then
+            cmake -P "$hal_dir/scripts/jh_components.cmake" -- component jhbase --repo-root "$hal_dir"
+        else
+            # HAL pins predating the native bootstrap.
+            run_python "$hal_dir/scripts/component_manager.py" component jhbase --repo-root "$hal_dir"
+        fi
         exit 0
     fi
 
@@ -103,13 +108,19 @@ sync_staged_hal_jhbase() (
 
 sync_staged_hal_jhbase
 
-staged_files="$(git diff --cached --name-only --diff-filter=ACMR)"
+hook_jh=""
+hal_dir=${JASZCZURHAL_ROOT:-$hal_path}
+if [[ -f "$hal_dir/tools/jh/src/jh_hook_text.c" ]]; then
+    hal_dir=$(cd "$hal_dir" && pwd -P)
+    . "$hal_dir/.githooks/jh-native"
+    hook_jh=$(jh_hook_executable "$hal_dir")
+fi
 
 fix_text_file() {
     file="$1"
 
     # Skip deleted or non-regular files.
-    [ -f "$file" ] || return 0
+    [[ -f "$file" && ! -L "$file" ]] || return 0
 
     # Skip binary files.
     if ! grep -Iq . "$file"; then
@@ -141,12 +152,12 @@ fix_text_file() {
 
 format_cpp_file() {
     file="$1"
-    [ -f "$file" ] || return 0
+    [[ -f "$file" && ! -L "$file" ]] || return 0
 
     case "$file" in
         *.c|*.cc|*.cpp|*.cxx|*.h|*.hh|*.hpp|*.hxx)
             if command -v clang-format >/dev/null 2>&1; then
-                clang-format -i "$file"
+                clang-format -i "./$file"
             fi
             ;;
         *)
@@ -154,13 +165,22 @@ format_cpp_file() {
     esac
 }
 
-if [ -n "$staged_files" ]; then
+if ! git diff --cached --quiet --diff-filter=ACMR; then
     echo "[pre-commit] Normalizing staged files..."
-    echo "$staged_files" | while IFS= read -r file; do
-        [ -n "$file" ] && [ "$file" != "$hal_path" ] || continue
-        fix_text_file "$file"
-        format_cpp_file "$file"
-        git add -- "$file"
+    git diff --cached --name-only -z --diff-filter=ACMR | while IFS= read -r -d '' file; do
+        [[ "$file" != "$hal_path" ]] || continue
+        if git diff --quiet -- "$file"; then
+            if [[ -n "$hook_jh" ]]; then
+                "$hook_jh" repository normalize --file="$file"
+            else
+                fix_text_file "$file"
+            fi
+            format_cpp_file "$file"
+            git add -- "$file"
+        else
+            status=$?
+            [[ "$status" -eq 1 ]] || exit "$status"
+        fi
     done
 fi
 

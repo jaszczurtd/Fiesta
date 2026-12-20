@@ -4,8 +4,8 @@
 Production code is scanned per module: every module in modules.json, every
 component directory under src/common and every tool under tools gets its own
 scan. Host tests are scanned together, across modules and tools.
-Python tooling is one more scan. PMD, the thresholds and the report parser come
-from the pinned JaszczurHAL submodule (scripts/run_cpd.py).
+Python tooling is one more scan. The Fiesta module tool provides the scopes,
+and the pinned JaszczurHAL supplies PMD and reads its reports.
 """
 
 from __future__ import annotations
@@ -13,11 +13,13 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import importlib.util
+import json
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 
-from fiesta_modules import load as load_module_registry
+from fiesta_modules import _command
+from hal_cli import hal_launcher
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -68,7 +70,7 @@ def build_scopes(repo_root: Path, module_names: list[str], hal_cpd) -> list[Scop
         if suffix in hal_cpd.PYTHON_SOURCE_EXTENSIONS:
             python.append(name)
             continue
-        if suffix not in hal_cpd.CPP_SOURCE_EXTENSIONS or path.parts[0] not in ("src", "tools"):
+        if suffix not in hal_cpd.CPP_SOURCE_EXTENSIONS or path.parts[0] not in ("src", "tools", TESTS_DIR):
             continue
         if TESTS_DIR in path.parts:
             tests.append(name)
@@ -98,6 +100,83 @@ def build_scopes(repo_root: Path, module_names: list[str], hal_cpd) -> list[Scop
     return scopes
 
 
+def native_scopes(repo_root: Path) -> list[Scope]:
+    recorded = json.loads(_command("cpd-scopes", str(repo_root)))
+    return [Scope(item["label"], item["language"], item["minimumTokens"],
+                  tuple(repo_root / path for path in item["sources"]))
+            for item in recorded]
+
+
+def cpd_launcher(hal_root: Path, pmd_override: str) -> list[str]:
+    """Use the native scanner when the selected HAL revision supports it."""
+    launcher = hal_launcher(hal_root)
+    if not Path(launcher[-1]).is_file():
+        return []
+    result = subprocess.run([*launcher, "--help"], capture_output=True,
+                            encoding="utf-8", errors="replace", check=False)
+    has_scanner = result.returncode == 0 and "jh cpd scan " in result.stdout
+    has_pmd = bool(pmd_override) or "jh components ensure " in result.stdout
+    return launcher if has_scanner and has_pmd else []
+
+
+def native_pmd(launcher: list[str], hal_root: Path, override: str) -> Path:
+    if override:
+        pmd = Path(override).expanduser().resolve()
+        if not pmd.is_file():
+            raise ValueError(f"PMD executable is missing: {pmd}")
+        return pmd
+    result = subprocess.run(
+        [*launcher, "components", "ensure", "--root", str(hal_root),
+         "--name", "pmd", "--check", "--json"],
+        capture_output=True, encoding="utf-8", errors="replace", check=False,
+    )
+    if result.returncode:
+        raise ValueError((result.stderr or result.stdout).strip())
+    return Path(json.loads(result.stdout)["path"])
+
+
+def native_scan(launcher: list[str], pmd: Path, repo_root: Path,
+                output_dir: Path, scope: Scope) -> list[tuple[int, tuple[tuple[str, int], ...]]]:
+    file_list = output_dir / f"{scope.label}_sources.txt"
+    report = output_dir / f"{scope.label}_cpd.xml"
+    if not scope.sources:
+        raise ValueError(f"CPD source list would be empty: {file_list}")
+    file_list.write_text("".join(f"{source}\n" for source in scope.sources),
+                         encoding="utf-8", newline="\n")
+    result = subprocess.run(
+        [*launcher, "cpd", "scan", "--root", str(repo_root), "--tool", str(pmd),
+         "--file", str(file_list), "--output", str(report), "--language", scope.language,
+         "--minimum-tokens", str(scope.minimum_tokens), "--json"],
+        cwd=repo_root, capture_output=True, encoding="utf-8", errors="replace",
+        check=False,
+    )
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(f"PMD CPD failed for {scope.label} with exit code {result.returncode}"
+                         + (f":\n{detail}" if detail else ""))
+    groups = [(group["tokens"], tuple((item["path"], item["line"])
+                                     for item in group["occurrences"]))
+              for group in json.loads(result.stdout)["groups"]]
+    return sorted(groups, key=lambda group: (-group[0], group[1]))
+
+
+def legacy_reports(hal_root, repo_root, output_dir, scopes, pmd_override):
+    # The pinned SDK can still predate the native CPD commands.
+    hal_cpd = load_hal_cpd(hal_root)
+    try:
+        pmd = hal_cpd.resolve_pmd(hal_root, pmd_override)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        for scope in scopes:
+            report = hal_cpd.run_scan(pmd, repo_root, output_dir, scope.label,
+                                      scope.language, list(scope.sources),
+                                      scope.minimum_tokens)
+            yield scope, [(group.tokens, tuple((item.path, item.line)
+                                               for item in group.occurrences))
+                          for group in report.groups]
+    except hal_cpd.CpdError as error:
+        raise ValueError(str(error)) from error
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output-dir", type=Path, default=REPO_ROOT / ".build" / "cpd")
@@ -109,28 +188,29 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     repo_root = args.repo_root.resolve()
     output_dir = args.output_dir.resolve()
-    hal_cpd = load_hal_cpd(args.jaszczurhal_root.resolve())
+    hal_root = args.jaszczurhal_root.resolve()
     try:
-        modules = [module.name for module in load_module_registry(repo_root).modules]
-        scopes = build_scopes(repo_root, modules, hal_cpd)
-        pmd = hal_cpd.resolve_pmd(args.jaszczurhal_root.resolve(), args.pmd)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        reports = [(item, hal_cpd.run_scan(pmd, repo_root, output_dir, item.label,
-                                           item.language, list(item.sources),
-                                           item.minimum_tokens))
-                   for item in scopes]
-    except (hal_cpd.CpdError, subprocess.CalledProcessError) as error:
+        scopes = native_scopes(repo_root)
+        launcher = cpd_launcher(hal_root, args.pmd)
+        if launcher:
+            pmd = native_pmd(launcher, hal_root, args.pmd)
+            output_dir.mkdir(parents=True, exist_ok=True)
+            reports = [(scope, native_scan(launcher, pmd, repo_root, output_dir, scope))
+                       for scope in scopes]
+        else:
+            reports = list(legacy_reports(hal_root, repo_root, output_dir, scopes, args.pmd))
+    except (ValueError, subprocess.CalledProcessError) as error:
         print(f"fiesta_cpd.py: {error}", file=sys.stderr)
         return 2
 
     total = 0
-    for item, report in reports:
-        total += len(report.groups)
-        print(f"CPD {item.label}: {len(item.sources)} files, {len(report.groups)} "
+    for item, groups in reports:
+        total += len(groups)
+        print(f"CPD {item.label}: {len(item.sources)} files, {len(groups)} "
               f"duplicate group(s) at >= {item.minimum_tokens} tokens")
-        for group in report.groups:
-            places = " <-> ".join(f"{o.path}:{o.line}" for o in group.occurrences)
-            print(f"  {group.tokens:4d} tokens: {places}")
+        for tokens, occurrences in groups:
+            places = " <-> ".join(f"{path}:{line}" for path, line in occurrences)
+            print(f"  {tokens:4d} tokens: {places}")
     if total:
         sys.stdout.flush()
         print(f"CPD gate failed with {total} duplicate group(s); XML reports in "

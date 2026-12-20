@@ -7,7 +7,7 @@
     "buildDir": "${project}/.build",
     "cmakeBuildDir": "${buildDir}/cmake",
     "cmake": {
-        "sourceDir": "${project}/../JaszczurHAL/cmake/jh_firmware_project",
+        "sourceDir": "${jhRoot}/cmake/jh_firmware_project",
         "cache": {
             "JH_PROJECT_DIR": "${project}",
             "JH_MODULE_NAME": "VP37TestBench",

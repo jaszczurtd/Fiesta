@@ -15,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import fiesta_cpd  # noqa: E402
+import fiesta_modules  # noqa: E402
 
 HAL_CPD = fiesta_cpd.load_hal_cpd(fiesta_cpd.DEFAULT_HAL_ROOT)
 
@@ -90,9 +91,11 @@ class ScopeTests(unittest.TestCase):
             self.repo.scopes()
 
     def test_repository_scans(self) -> None:
-        scopes = {scope.label: scope for scope in fiesta_cpd.build_scopes(
-            REPO_ROOT, [m.name for m in fiesta_cpd.load_module_registry().modules],
-            HAL_CPD)}
+        modules = [module.name for module in fiesta_modules.load().modules]
+        expected = fiesta_cpd.build_scopes(REPO_ROOT, modules, HAL_CPD)
+        native = fiesta_cpd.native_scopes(REPO_ROOT)
+        self.assertEqual(native, expected)
+        scopes = {scope.label: scope for scope in native}
         for label in ("production_ECU", "production_SerialConfigurator", "tests",
                       "python"):
             self.assertIn(label, scopes)

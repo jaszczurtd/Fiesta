@@ -19,6 +19,16 @@ def main() -> int:
         print(f"error: hooks directory not found: {HOOKS_DIR}", file=sys.stderr)
         return 1
 
+    hal = Path(os.environ.get("JASZCZURHAL_ROOT", REPO_ROOT / "src" / "JaszczurHAL")).resolve()
+    if (hal / "tools" / "jh" / "src" / "jh_hook_text.c").is_file():
+        launcher = (["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                     str(hal / "scripts" / "jh.ps1")] if os.name == "nt"
+                    else [str(hal / "scripts" / "jh")])
+        return subprocess.run(
+            [*launcher, "repository", "install-hooks", "--root", str(REPO_ROOT), "--absolute"],
+            check=False,
+        ).returncode
+
     result = subprocess.run(
         ["git", "-C", str(REPO_ROOT), "config", "core.hooksPath", str(HOOKS_DIR)],
         check=False,

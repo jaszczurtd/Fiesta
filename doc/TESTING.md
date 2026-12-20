@@ -100,13 +100,20 @@ uses C++17. The cppcheck wrapper requires a Unix shell, so this native build
 disables that target. Run the complete Linux gate for static analysis and
 the other host modules.
 
-Run the Fiesta_clock display and time tests separately with:
+Run `cmake -P tests/check_tooling.cmake` for the tooling suite. To run just
+the Fiesta_clock display and time tests, use the following commands.
 
 ```bash
-python3 -m unittest discover -s tests -p 'test_clock_*.py' -v
+cmake -S tests -B .build/tooling-tests -DCMAKE_BUILD_TYPE=Release
+cmake --build .build/tooling-tests --parallel 4
+ctest --test-dir .build/tooling-tests --output-on-failure -R '^clock_'
 ```
 
 ## Validate a HAL update
+
+To try a different HAL, use an isolated checkout with that revision under
+`src/JaszczurHAL`. The test suite verifies that `FIESTA_HAL_ROOT` resolves
+to the same directory as `jaszczurhal.root` in the modules.
 
 Follow [DEPENDENCIES.md](../DEPENDENCIES.md). In addition to the host gate,
 build release and debug firmware for **every firmware entry** in `modules.json`,
@@ -121,7 +128,7 @@ The module registry in [`modules.json`](../modules.json) determines local
 firmware and host-test lists. Firmware modules with `hostTests` use the HAL
 mock and C++ test targets; SerialConfigurator has its own C test project.
 Fiesta_clock has firmware builds and a display test launched by the root
-Python test suite. It compiles the production UI, HAL renderer and SSD1306
+CTest suite. It compiles the production UI, HAL renderer and SSD1306
 driver against simulated board I/O. A controller RAM model interprets I²C
 addressing and data writes; glyph images in both sizes are compared against
 recordings from the original driver. Tests also cover sleep/wake commands.
@@ -143,7 +150,7 @@ Valgrind alongside the ECU tests. The viewer can also be built separately.
 
 | Workflow | Checks |
 |---|---|
-| [ecu-tests.yml](../.github/workflows/ecu-tests.yml) | ECU build, tests, cppcheck, Valgrind and clang-tidy; the root Python tests, also after changes in the modules they read. |
+| [ecu-tests.yml](../.github/workflows/ecu-tests.yml) | ECU build, tests, cppcheck, Valgrind and clang-tidy; the root CTest suite, also after changes in the modules they read. |
 | [clocks-tests.yml](../.github/workflows/clocks-tests.yml), [adjustometer-tests.yml](../.github/workflows/adjustometer-tests.yml) | Module build, tests, Valgrind and clang-tidy. |
 | [serial-configurator-tests.yml](../.github/workflows/serial-configurator-tests.yml) | GUI/CLI build, tests, Valgrind and clang-tidy. |
 | [firmware-build-scripts.yml](../.github/workflows/firmware-build-scripts.yml) | Release/debug builds for firmware selected for CI. |
@@ -156,7 +163,7 @@ Mesa and Valgrind versions fixed between runs; moving to a newer Ubuntu
 release means changing `runs-on`.
 
 Path filters in the workflows select runs after module, shared-code, tooling
-or HAL-pointer changes. [`tests/test_module_registry.py`](../tests/test_module_registry.py)
+or HAL-pointer changes. [`tests/test_module_registry.cmake`](../tests/test_module_registry.cmake)
 checks the module lists against the registry. Physical upload remains a
 manual check; a successful firmware build does not demonstrate device behaviour.
 

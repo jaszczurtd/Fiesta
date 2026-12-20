@@ -1,6 +1,7 @@
 * text=auto
 
 .gitattributes text eol=lf
+.githooks/* text eol=lf
 .gitignore text eol=lf
 *.cmake text eol=lf
 *.json text eol=lf

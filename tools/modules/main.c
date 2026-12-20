@@ -68,6 +68,12 @@ static const char *option_value(int argc, char **argv, int *index,
 static int run(int argc, char **argv) {
   if (argc > 1 && strcmp(argv[1], "firmware") == 0)
     return fm_firmware(argc - 2, argv + 2);
+  if (argc > 1 && strcmp(argv[1], "cpd-scopes") == 0) {
+    if (argc == 3)
+      return fm_cpd_scopes(argv[2]);
+    fputs("Usage: fiesta-modules cpd-scopes <absolute repo root>\n", stderr);
+    return 2;
+  }
   bool check = false, json = false;
   const char *root = ".";
   const char *shared = NULL, *extra = NULL, *manifest = NULL;

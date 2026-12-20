@@ -6,13 +6,13 @@
 # JaszczurHAL runalltests workflow.
 #
 # Gates (in order):
-#   1. Tool presence check and the Python tooling tests (tests/test_*.py)
+#   1. Tool presence check and the host tooling tests
 #   2. Host runtime tests for all modules (cmake + ctest)
 #   3. Static analysis: cppcheck (modules with "analysis": ["cppcheck"])
 #   4. MISRA screening of src/common/vp37 and src/Adjustometer against the
 #      deviation register
 #   5. Duplicate detection: PMD CPD (production code per module, host tests
-#      and Python together; scripts/fiesta_cpd.py)
+#      and Python together; scripts/fiesta_cpd.cmake)
 #   6. Valgrind memcheck targets for all modules
 #   7. clang-tidy targets for all modules
 #
@@ -67,6 +67,7 @@ JOBS="$(nproc 2>/dev/null || echo 4)"
 SKIP_CPPCHECK=0
 SKIP_VALGRIND=0
 SKIP_CLANG_TIDY=0
+STAGE_WORKER=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -90,6 +91,11 @@ while [[ $# -gt 0 ]]; do
             SKIP_CLANG_TIDY=1
             shift
             ;;
+        --run-stage)
+            [[ $# -ge 2 && -n "$2" ]] || { fail "missing stage worker name"; exit 1; }
+            STAGE_WORKER="$2"
+            shift 2
+            ;;
         -h|--help)
             awk 'NR >= 4 { if ($0 ~ /^# =/) exit; print }' "$0"
             exit 0
@@ -101,11 +107,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-SECONDS=0
-
 GATE_LOG_DIR="${SCRIPT_DIR}/.build/gate"
-mkdir -p "${GATE_LOG_DIR}"
-rm -f "${GATE_LOG_DIR}"/*.log
 
 # shellcheck source=src/common/scripts/fiesta-modules.sh
 source "${SCRIPT_DIR}/src/common/scripts/fiesta-modules.sh"
@@ -186,81 +188,87 @@ run_module_target() {
     pass "[${name}/${build_type}] ${target} passed"
 }
 
-header "Gate 1/7: Checking required tools"
+gate_tools() {
+    header "Gate 1/7: Checking required tools"
 
-REQUIRED_TOOLS=(cmake ctest gcc g++ make python3 git java)
-if [[ "${SKIP_VALGRIND}" -eq 0 ]]; then
-    REQUIRED_TOOLS+=(valgrind)
-fi
-if [[ "${SKIP_CLANG_TIDY}" -eq 0 ]]; then
-    REQUIRED_TOOLS+=(clang-tidy run-clang-tidy)
-fi
+    REQUIRED_TOOLS=(cmake ctest gcc g++ make python3 git java)
+    if [[ "${SKIP_VALGRIND}" -eq 0 ]]; then
+        REQUIRED_TOOLS+=(valgrind)
+    fi
+    if [[ "${SKIP_CLANG_TIDY}" -eq 0 ]]; then
+        REQUIRED_TOOLS+=(clang-tidy run-clang-tidy)
+    fi
 
-missing=0
-for tool in "${REQUIRED_TOOLS[@]}"; do
-    if command -v "${tool}" >/dev/null 2>&1; then
-        printf '  %-20s %s\n' "${tool}" "$(command -v "${tool}")"
+    missing=0
+    for tool in "${REQUIRED_TOOLS[@]}"; do
+        if command -v "${tool}" >/dev/null 2>&1; then
+            printf '  %-20s %s\n' "${tool}" "$(command -v "${tool}")"
+        else
+            fail "MISSING: ${tool}"
+            missing=1
+        fi
+    done
+
+    # The cppcheck and MISRA gates run the cppcheck build pinned by JaszczurHAL;
+    # its launcher names the repair command when that build is not ready.
+    if cppcheck_version="$("${SCRIPT_DIR}/src/JaszczurHAL/scripts/cppcheck.sh" --version 2>&1)"; then
+        printf '  %-20s %s\n' "cppcheck" "${cppcheck_version}"
     else
-        fail "MISSING: ${tool}"
+        fail "${cppcheck_version}"
         missing=1
     fi
-done
 
-# The cppcheck and MISRA gates run the cppcheck build pinned by JaszczurHAL;
-# its launcher names the repair command when that build is not ready.
-if cppcheck_version="$("${SCRIPT_DIR}/src/JaszczurHAL/scripts/cppcheck.sh" --version 2>&1)"; then
-    printf '  %-20s %s\n' "cppcheck" "${cppcheck_version}"
-else
-    fail "${cppcheck_version}"
-    missing=1
-fi
+    if [[ "${missing}" -ne 0 ]]; then
+        fail "Missing required tools. Install prerequisites and retry."
+        exit 1
+    fi
 
-if [[ "${missing}" -ne 0 ]]; then
-    fail "Missing required tools. Install prerequisites and retry."
-    exit 1
-fi
+    pass "All required tools present."
 
-pass "All required tools present."
+    run_logged "${GATE_LOG_DIR}/tooling_tests.log" \
+        cmake -P tests/check_tooling.cmake
+}
 
-run_logged "${GATE_LOG_DIR}/tooling_tests.log" \
-    python3 -m unittest discover -s tests -p 'test_*.py' -v
+gate_host() {
+    header "Gate 2/7: Host runtime tests for all modules"
+    for entry in "${MODULE_MATRIX[@]}"; do
+        IFS=':' read -r name src_rel build_rel <<< "${entry}"
+        configure_build_and_test_module "${name}" "${src_rel}" "${build_rel}"
+        # CI tests every module on its Release build; the gate checks both.
+        configure_build_and_test_module "${name}" "${src_rel}" "${build_rel}/release" Release
+    done
+    pass "All module host tests passed."
+}
 
-header "Gate 2/7: Host runtime tests for all modules"
-for entry in "${MODULE_MATRIX[@]}"; do
-    IFS=':' read -r name src_rel build_rel <<< "${entry}"
-    configure_build_and_test_module "${name}" "${src_rel}" "${build_rel}"
-    # CI tests every module on its Release build; the gate checks both.
-    configure_build_and_test_module "${name}" "${src_rel}" "${build_rel}/release" Release
-done
-pass "All module host tests passed."
-
-if [[ "${SKIP_CPPCHECK}" -eq 0 ]]; then
+gate_cppcheck() {
     header "Gate 3/7: Static analysis - cppcheck (${FIESTA_CPPCHECK_MODULES[*]})"
     for name in "${FIESTA_CPPCHECK_MODULES[@]}"; do
         run_module_target "${name}" "$(module_build_dir "${name}")" "check-cppcheck"
     done
     pass "cppcheck gate passed."
-else
-    info "Gate 3/7 skipped (--skip-cppcheck)."
-fi
+}
 
-# The VP37 module and the Adjustometer are kept at zero active MISRA
-# findings; anything outside the deviation register stops the gate. The rest
-# of src/ECU stays a screening snapshot (MISRA.md).
-header "Gate 4/7: MISRA - src/common/vp37 and src/Adjustometer"
-run_logged "${GATE_LOG_DIR}/misra_vp37.log" \
-    bash src/ECU/misra/check_misra.sh -q \
-    --fail-paths '^\.\./common/(vp37/|adjustometer_|fiesta_|vp37_drive_config)'
-run_logged "${GATE_LOG_DIR}/misra_adjustometer.log" \
-    bash src/ECU/misra/check_misra.sh -q --project src/Adjustometer \
-    --fail-paths '^[^.]|^/|^\.\./common/(vp37/|adjustometer_|fiesta_|vp37_drive_config)'
-pass "MISRA gate passed: no findings outside the deviation register."
+gate_misra() {
+    # The VP37 module and the Adjustometer are kept at zero active MISRA
+    # findings; anything outside the deviation register stops the gate. The rest
+    # of src/ECU stays a screening snapshot (MISRA.md).
+    header "Gate 4/7: MISRA - src/common/vp37 and src/Adjustometer"
+    run_logged "${GATE_LOG_DIR}/misra_vp37.log" \
+        bash src/ECU/misra/check_misra.sh -q \
+        --fail-paths '^\.\./common/(vp37/|adjustometer_|fiesta_|vp37_drive_config)'
+    run_logged "${GATE_LOG_DIR}/misra_adjustometer.log" \
+        bash src/ECU/misra/check_misra.sh -q --project src/Adjustometer \
+        --fail-paths '^[^.]|^/|^\.\./common/(vp37/|adjustometer_|fiesta_|vp37_drive_config)'
+    pass "MISRA gate passed: no findings outside the deviation register."
+}
 
-header "Gate 5/7: Duplicate detection - PMD CPD"
-run_logged "${GATE_LOG_DIR}/cpd.log" python3 scripts/fiesta_cpd.py
-pass "PMD CPD found no duplicate groups."
+gate_cpd() {
+    header "Gate 5/7: Duplicate detection - PMD CPD"
+    run_logged "${GATE_LOG_DIR}/cpd.log" cmake -P scripts/fiesta_cpd.cmake
+    pass "PMD CPD found no duplicate groups."
+}
 
-if [[ "${SKIP_VALGRIND}" -eq 0 ]]; then
+gate_valgrind() {
     header "Gate 6/7: Valgrind memcheck targets"
     run_logged "${GATE_LOG_DIR}/modules_valgrind.log" \
         cmake -DFIESTA_TOOL_MEMCHECK=ON -P scripts/fiesta_tool.cmake
@@ -271,11 +279,9 @@ if [[ "${SKIP_VALGRIND}" -eq 0 ]]; then
         run_module_target "${name}" "${build_rel}/release" "check-valgrind" Release
     done
     pass "Valgrind gate passed for all modules."
-else
-    info "Gate 6/7 skipped (--skip-valgrind)."
-fi
+}
 
-if [[ "${SKIP_CLANG_TIDY}" -eq 0 ]]; then
+gate_clang_tidy() {
     header "Gate 7/7: clang-tidy targets"
     for entry in "${MODULE_MATRIX[@]}"; do
         IFS=':' read -r name _ build_rel <<< "${entry}"
@@ -284,8 +290,49 @@ if [[ "${SKIP_CLANG_TIDY}" -eq 0 ]]; then
         run_module_target "${name}" "${build_rel}/release" "check-clang-tidy" Release
     done
     pass "clang-tidy gate passed for all modules."
+}
+
+if [[ -n "${STAGE_WORKER}" ]]; then
+    SKIP_VALGRIND="${FIESTA_GATE_SKIP_VALGRIND:-0}"
+    SKIP_CLANG_TIDY="${FIESTA_GATE_SKIP_CLANG_TIDY:-0}"
+    case "${STAGE_WORKER}" in
+        tools|host|cppcheck|misra|cpd|valgrind|clang-tidy)
+            "gate_${STAGE_WORKER//-/_}"
+            ;;
+        *) fail "Unknown stage: ${STAGE_WORKER}"; exit 1 ;;
+    esac
+    exit 0
+fi
+
+mkdir -p "${GATE_LOG_DIR}"
+rm -f "${GATE_LOG_DIR}"/*.log
+stages=(tools host)
+[[ "${SKIP_CPPCHECK}" -ne 0 ]] || stages+=(cppcheck)
+stages+=(misra cpd)
+[[ "${SKIP_VALGRIND}" -ne 0 ]] || stages+=(valgrind)
+[[ "${SKIP_CLANG_TIDY}" -ne 0 ]] || stages+=(clang-tidy)
+
+hal_root="${SCRIPT_DIR}/src/JaszczurHAL"
+# The current release pin stays usable until it includes the native scheduler.
+if [[ -f "${hal_root}/tools/jh/src/jh_cli_gate.c" ]]; then
+    jh_result="$(mktemp)"
+    trap 'rm -f "${jh_result}"' EXIT
+    cmake "-DJH_ROOT=${hal_root}" "-DJH_RESULT_FILE=${jh_result}" \
+        -P "${hal_root}/scripts/jh_bootstrap.cmake" >&2
+    export JH_EXECUTABLE="$(head -n 1 "${jh_result}")" JH_EXECUTABLE_ROOT="${hal_root}"
+    gate_args=()
+    for stage in "${stages[@]}"; do
+        gate_args+=(--stage "${stage}")
+    done
+    FIESTA_GATE_SKIP_VALGRIND="${SKIP_VALGRIND}" FIESTA_GATE_SKIP_CLANG_TIDY="${SKIP_CLANG_TIDY}" \
+    "${JH_EXECUTABLE}" gate run --root "${SCRIPT_DIR}" --entry "${SCRIPT_DIR}/runalltests.sh" \
+        --tool "${BASH}" --jobs "${JOBS}" --output "${GATE_LOG_DIR}/stage-times.tsv" "${gate_args[@]}"
 else
-    info "Gate 7/7 skipped (--skip-clang-tidy)."
+    SECONDS=0
+    for stage in "${stages[@]}"; do
+        "gate_${stage//-/_}"
+    done
+    echo "  Total time: ${SECONDS}s"
 fi
 
 echo ""
@@ -298,5 +345,4 @@ for entry in "${MODULE_MATRIX[@]}"; do
     tested_modules+=("${entry%%:*}")
 done
 echo "  Modules tested: ${tested_modules[*]}"
-echo "  Total time: ${SECONDS}s"
 echo ""

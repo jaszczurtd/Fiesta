@@ -686,8 +686,14 @@ int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "--firmware-uf2-fixture") == 0) {
     /* jb_process_run closes stdin. Feed the production command from a fixture.
      */
+#ifdef _MSC_VER
+    FILE *fixture = NULL;
+    if (freopen_s(&fixture, argv[2], "rb", stdin) != 0)
+      return 2;
+#else
     if (!freopen(argv[2], "rb", stdin))
       return 2;
+#endif
 #ifdef _WIN32
     if (_setmode(_fileno(stdout), _O_BINARY) == -1)
       return 2;

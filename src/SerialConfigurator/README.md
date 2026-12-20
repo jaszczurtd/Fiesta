@@ -14,14 +14,20 @@ Run from `src/SerialConfigurator`. On Debian-compatible Linux, install:
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential cmake pkg-config libgtk-4-dev dpkg-dev
+sudo apt install -y build-essential cmake pkg-config libgtk-4-dev dpkg-dev python3
 ```
 
 `libshumate-dev` enables the OpenStreetMap view; without it the map tab shows
 a placeholder. `valgrind`, `clang-tidy` and `clang-tools` enable the local
 quality targets. The [Fiesta setup](../../doc/BUILDING.md) installs these too.
 
+With the JaszczurHAL submodule initialized, prepare its pinned jhbase
+dependency before configuring SerialConfigurator. If you use a separate HAL
+checkout, run its copy of `scripts/ensure_jhbase.sh` and point
+`SC_JASZCZURHAL_DIR` at that checkout.
+
 ```bash
+bash ../JaszczurHAL/scripts/ensure_jhbase.sh
 cmake -S . -B build
 cmake --build build
 ./build/serial-configurator
@@ -319,7 +325,9 @@ details, and `sc_flash_tab.c`, `sc_values_tab.c`, `sc_map_tab.c`,
 `sc_tests_tab.c` and `sc_vp37_cal_tab.c` implement their respective views.
 
 `src/core/sc_core.c` coordinates discovery and sessions. `sc_transport.c`
-handles POSIX serial I/O. `sc_flash.c`, `sc_gps.c`,
+uses jhbase for serial I/O. On Linux it discovers Fiesta modules through
+`/dev/serial/by-id`. The Win32 transport selects COM ports by USB product
+name. `sc_flash.c`, `sc_gps.c`,
 `sc_tests.c` and `sc_vp37_cal.c` implement the corresponding operations;
 `sc_text.c` and
 `sc_time.c` provide shared text and timing helpers. `src/cli/sc_cli_main.c`

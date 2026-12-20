@@ -129,16 +129,20 @@ class WindowsVscodeProjectTests(unittest.TestCase):
                 self.assertTrue(entry.is_relative_to(hal_root), entry)
             schema = (vscode_dir / manifest["$schema"]).resolve()
             self.assertTrue(schema.is_file(), schema)
-            source = Path(manifest["cmake"]["sourceDir"].replace("${project}", str(project)))
+            source = Path(manifest["cmake"]["sourceDir"]
+                          .replace("${jhRoot}", str(hal_root))
+                          .replace("${project}", str(project)))
             self.assertEqual(source.resolve(), hal_root / "cmake" / "jh_firmware_project")
 
     def test_ecu_usb_identity_matches_each_mcu(self) -> None:
-        entry = REPO_ROOT / "src/JaszczurHAL/vscode/entry/jh_vscode.py"
+        entry = REPO_ROOT / "src/JaszczurHAL/vscode/entry" / (
+            "jh-vscode.cmd" if os.name == "nt" else "jh-vscode"
+        )
         for assembly, pid in (("rp2040-plus", 0x000A),
                               ("rp2350-plus", 0x0009)):
             with self.subTest(assembly=assembly):
                 result = subprocess.run(
-                    [sys.executable, str(entry), "config-dump", "--project",
+                    [str(entry), "config-dump", "--project",
                      str(REPO_ROOT / "src/ECU"), "--assembly", assembly, "--json"],
                     capture_output=True, text=True, check=False,
                 )
@@ -210,7 +214,6 @@ class StaleGeneratedTaskTests(unittest.TestCase):
         jh_root = REPO_ROOT / "src" / "JaszczurHAL"
         sys.path.insert(0, str(jh_root / "scripts"))
         import sync_vscode_projects as sync  # noqa: E402
-        from board_registry import tooling_target_registry  # noqa: E402
 
         module = next(m for m in fiesta_modules.load().firmware() if m.name == "ECU")
         tasks_path = REPO_ROOT / "src" / "ECU" / ".vscode" / "tasks.json"
@@ -231,7 +234,7 @@ class StaleGeneratedTaskTests(unittest.TestCase):
 
         with mock.patch.object(sync, "load_json", with_stale_tasks):
             outputs = sync.desired_project_files(
-                module, tooling_target_registry(jh_root), jh_root)
+                module, sync.project_registry(jh_root), jh_root)
         synced = json.loads(outputs[tasks_path])["tasks"]
         self.assertEqual(synced, generated + [custom])
 
@@ -359,8 +362,8 @@ class StageFromIndexTests(unittest.TestCase):
                          (self.root / self.MANIFEST).read_text(encoding="utf-8"))
 
     def test_the_hook_commits_outputs_of_the_staged_sources(self) -> None:
-        if shutil.which("sh") is None or shutil.which("perl") is None:
-            self.skipTest("the hook needs sh and perl")
+        if shutil.which("bash") is None or shutil.which("perl") is None:
+            self.skipTest("the hook needs Bash and Perl")
         # A HEAD whose manifest disagrees with its registry, as after a
         # commit that took the manifest without modules.json; the working
         # tree keeps both changes, consistent with each other.
@@ -373,7 +376,7 @@ class StageFromIndexTests(unittest.TestCase):
             stream.write("\nunrelated staged change\n")
         self.git("add", "--", self.UNRELATED)
 
-        hook = subprocess.run(["sh", ".githooks/pre-commit"], cwd=self.root,
+        hook = subprocess.run(["bash", ".githooks/pre-commit"], cwd=self.root,
                               env={**os.environ, "GIT_INDEX_FILE": ".git/index"},
                               capture_output=True, text=True, check=False)
 

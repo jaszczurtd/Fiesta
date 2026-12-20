@@ -19,3 +19,7 @@
 (rule "CAN TVS under its plug-in module"
   (condition "A.Reference == 'D38' && B.Reference == 'U8'")
   (constraint courtyard_clearance (min -50mm)))
+
+(rule "TO-92 inline lead pitch"
+  (condition "A.Type == 'Pad' && B.Type == 'Pad' && ((A.memberOfFootprint('Q1') && B.memberOfFootprint('Q1')) || (A.memberOfFootprint('Q2') && B.memberOfFootprint('Q2')))")
+  (constraint clearance (min 0.2mm)))

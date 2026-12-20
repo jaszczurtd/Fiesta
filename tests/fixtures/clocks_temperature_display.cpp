@@ -1,36 +1,16 @@
-"""Check Clocks temperature transitions with the production GFX font renderer."""
-
-from pathlib import Path
-import tempfile
-import unittest
-
-from native_build import run_clocks_harness
-
-ROOT = Path(__file__).resolve().parents[1]
-HAL = ROOT / "src/JaszczurHAL"
-MODULE = ROOT / "src/Clocks"
-
-
-class ClocksTemperatureDisplayTests(unittest.TestCase):
-    def test_error_to_temperature_leaves_no_pixels(self):
-        with tempfile.TemporaryDirectory(prefix="clocks-temperature-") as temp:
-            build = Path(temp)
-            harness = build / "display.cpp"
-            harness.write_text(r'''
-#include "tempGauge.h"
-#include "hal/display/drivers/jh_gfx.h"
 #include "hal/display/drivers/Fonts/FreeSansBold9pt7b.h"
+#include "hal/display/drivers/jh_gfx.h"
+#include "tempGauge.h"
 #include <cassert>
-#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 
 static JHGfxCanvas16 actual(SCREEN_W, SCREEN_H);
 static JHGfxCanvas16 expected(SCREEN_W, SCREEN_H);
-const char *err = "ERR";
 
 // Only the display surface is replaced; glyph rasterization stays in HAL GFX.
-bool hal_display_set_sans_bold_with_pos_and_color(int x, int y, uint16_t color) {
+bool hal_display_set_sans_bold_with_pos_and_color(int x, int y,
+                                                  uint16_t color) {
   actual.setFont(&FreeSansBold9pt7b);
   actual.setCursor(x, y);
   actual.setTextSize(1);
@@ -52,13 +32,6 @@ bool hal_display_println(const char *text) {
 }
 bool hal_display_println_prepared_text(char *text) {
   return hal_display_println(text);
-}
-int hal_display_prepare_text(char *text, size_t size, const char *format, ...) {
-  va_list args;
-  va_start(args, format);
-  int length = vsnprintf(text, size, format, args);
-  va_end(args);
-  return length;
 }
 bool hal_display_set_default_font(void) {
   actual.setFont(NULL);
@@ -96,11 +69,3 @@ int main(void) {
     }
   }
 }
-''')
-            run_clocks_harness(ROOT, [MODULE / "tempGauge.cpp", harness,
-                                      HAL / "src/hal/display/drivers/jh_gfx.cpp"],
-                               build)
-
-
-if __name__ == "__main__":
-    unittest.main()

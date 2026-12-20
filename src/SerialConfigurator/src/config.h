@@ -41,12 +41,9 @@ extern "C" {
 
 /* ── Transport defaults ───────────────────────────────────────────── */
 
-#ifdef _WIN32
-// nothing yet
-#else
-/* Linux device discovery pattern used by Detect (by-id symlink namespace). */
-#define SC_TRANSPORT_GLOB_PATTERN "/dev/serial/by-id/usb-Jaszczur_Fiesta_*"
-#endif
+/* Linux device discovery uses the stable udev symlinks for Fiesta boards. */
+#define SC_TRANSPORT_BY_ID_DIRECTORY "/dev/serial/by-id"
+#define SC_TRANSPORT_BY_ID_PREFIX "usb-Jaszczur_Fiesta_"
 /* First-response deadline for HELLO/SC command attempts on a warm link. */
 #define SC_TRANSPORT_PRIMARY_TIMEOUT_MS 400
 /* Extended timeout for retry attempts after a transient failure/reset. */
@@ -55,14 +52,14 @@ extern "C" {
 #define SC_TRANSPORT_COMMIT_PRIMARY_TIMEOUT_MS 2000
 #define SC_TRANSPORT_COMMIT_RETRY_TIMEOUT_MS 3000
 /* Pause after opening CDC ACM before first exchange (driver/device settle). */
-#define SC_TRANSPORT_OPEN_SETTLE_USEC 100000
+#define SC_TRANSPORT_OPEN_SETTLE_MS 100u
 /* Delay between retries to avoid tight-loop hammering on flapping links. */
-#define SC_TRANSPORT_RETRY_PAUSE_USEC 150000
+#define SC_TRANSPORT_RETRY_PAUSE_MS 150u
 /* Number of HELLO attempts before reporting transport failure. */
 #define SC_TRANSPORT_HELLO_ATTEMPTS 3
 /* Number of generic SC command attempts before giving up. */
 #define SC_TRANSPORT_SC_ATTEMPTS 2
-/* Size of open-port FD cache (keeps sessions warm across repeated operations).
+/* Size of open-port cache (keeps sessions warm across repeated operations).
  */
 #define SC_TRANSPORT_MAX_CACHED_PORTS 8u
 

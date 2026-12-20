@@ -5,7 +5,7 @@
 Open `ECU/ECU.kicad_pro` in KiCad 9. The project contains the ECU schematic and
 its two-layer PCB for the Ford EEC-V housing. Relative library paths include
 the shared Adjustometer module library. The current [parts list](ECU/ECU-bom.csv)
-and [placement table](ECU/ECU-assembly.csv) cover 127 schematic components.
+and [placement table](ECU/ECU-assembly.csv) cover 139 schematic components.
 The board also carries seven plated chassis contacts.
 
 The [schematic preview](ECU/ECU.pdf), [top view](ECU/ECU-top.png),
@@ -28,7 +28,7 @@ symbols are net labels tied to J50. J42 is a separate two-pin GPIO header
 for the existing extension signals; it is not a VP37 connector.
 Pins 67 and 69 share `EECV_69`, Q20 drain and D25 anode 3. Both harness contacts
 must connect to the same VP37 coil terminal to share current. Pin 68 remains
-a separate output. The connector has 43 connected contacts and 61 NC contacts.
+a separate output. The connector has 45 connected contacts and 59 NC contacts.
 
 The [previous mechanical drawing](ECU-mechanical-fit.pdf) shows the CAN module
 and power resistor dimensions at 1:1. Plot the current PCB at actual size
@@ -38,17 +38,19 @@ for a housing fit check with the revised U8 position and chassis holes.
 
 | Parts | Mounting |
 | --- | --- |
-| R2-R36, R50-R52, R55-R57 | 0805 SMD |
+| R2-R42, R50-R52, R55-R57 | 0805 SMD |
 | Non-polarized capacitors | 0805 SMD |
 | Polarized capacitors | Radial THT, 25 V; 1/10 µF: Ø5 mm, pitch 2 mm; 100 µF: Ø6.3 mm, pitch 2.5 mm; 2200 µF: Ø16 mm, pitch 7.5 mm |
 | U6 CD4051B | SOIC-16, 3.9 × 9.9 mm, 1.27 mm pitch |
 | U1/U2 TC4427 | DIP-8, 7.62 mm row spacing; non-inverting |
 | Q3, Q5-Q12 2N6037 | TO-126-3, vertical; pins 1=E, 2=C, 3=B |
+| Q1 2N7000, Q2 BC307 | TO-92 inline, 1.27 mm pitch; Q1 pins 1=S, 2=G, 3=D; Q2 pins 1=C, 2=B, 3=E |
 | U3 L7805 | TO-220-3, vertical |
 | D27 P6KE33CA | Bidirectional TVS, horizontal DO-15, 10.16 mm pitch, 1.20 mm finished holes |
-| D28 P6KE33CA | Bidirectional TVS, DO-15 THT, vertical; 2.54 mm pitch, 1.20 mm finished holes |
+| D28/D31 P6KE33CA | Bidirectional TVS, DO-15 THT, vertical; 2.54 mm pitch, 1.20 mm finished holes |
 | D32/D38 NUP2105L | Dual-line CAN TVS, SOT-23; D32 on the bottom, D38 on the top under U8 |
-| D19 BAT48RL | DO-35 THT, vertical, cathode up; 2.54 mm pitch, 0.80 mm finished holes |
+| D19/D30 BAT48RL | DO-35 THT, vertical, cathode up; 2.54 mm pitch, 0.80 mm finished holes |
+| D29 BAT48RL | DO-35 THT, vertical, anode up; 2.54 mm pitch, 0.80 mm finished holes |
 | D26 1N4003 | DO-41 THT, vertical, cathode up; 2.54 mm pitch, 1.10 mm finished holes |
 | U10 AT24C256 | SOIC-8, 3.9 × 4.9 mm, 1.27 mm pitch |
 | D37 1N4728A, 3.3 V | DO-41 THT, vertical, cathode up; 2.54 mm pitch, 1.10 mm finished holes |
@@ -61,6 +63,11 @@ for a housing fit check with the revised U8 position and chassis holes.
 | R1, 0.22 Ω / 50 W | Aluminium body screwed to PCB; solder lugs connected by wires |
 
 R23-R30 replace the eight 1 kΩ branches of the former RN1 bussed resistor array.
+
+D29 and D30 carry no K mark on the silkscreen. Their cathode is pad 1, the
+rounded square one. Both bodies stand in the circles nearer the board edge.
+The TO-92 inline pads leave a 0.22 mm gap. A project DRC rule accepts it for
+Q1 and Q2 only, and their solder mask openings match the pads.
 
 U6 retains the existing schematic pin positions in a project symbol. Replacing it
 with a stock 4051 symbol without checking pin positions can detach wires.
@@ -88,12 +95,31 @@ The PCF8574 and EEPROM U10 share I2C1 on GP2/SDA and GP3/SCL.
 Each line has a 3.3 kΩ pull-up to 3.3 V (R31 and R32).
 R33 (10 Ω) feeds A1 ADC_VREF from U4. R34 (47 kΩ), R35 (10 kΩ) and C12
 (100 nF) condition J50 pin 39 for U6 input X6. R36 (10 kΩ) pulls the J50
-pin 41 input to ground. The injector input connects to GP4. R14 is 470 Ω,
-matching the physical fuel level circuit. Firmware adaptation follows manufacture of the new PCB.
+pin 41 input to ground. R14 is 470 Ω, matching the physical fuel level circuit.
+Firmware adaptation follows manufacture of the new PCB.
 
-D27 and D28 protect the two harness inputs at J50 pins 35 and 21.
+GP4 takes two injector inputs. J50 pin 35 (`INJECTOR`) pulls GP4 low through
+D20, and D15/D18 clamp GP4 to 3.3 V and ground. J50 pin 36 (`INJECTOR-INV`) has
+its own stage at the right board edge. R40 (4.7 kΩ) biases the pin from the 5 V
+rail, and D29/D30 clamp it to 5 V and ground. While the pin stays below about
+4.4 V (0.6 V under the 5 V rail), PNP transistor Q2 (BC307) conducts through
+R41 (10 kΩ), with R42 (4.7 kΩ) as its collector load. C28 (1 µF) and R39 (330 Ω)
+pass the rising collector edge to the gate of Q1 (2N7000), and R38 (10 kΩ)
+discharges the gate. Q1 then pulls GP4 low for a single pulse. R37 (3.3 kΩ)
+pulls GP4 up to 3.3 V.
+
+GP4 therefore falls when pin 36 drops below the threshold. By calculation the
+pulse lasts about 5-18 ms, depending on the Q1 gate threshold. While the pin
+stays above the threshold, C28 discharges with a time constant of about 15 ms.
+A shorter interval shortens the next pulse or suppresses it. The firmware does
+not read GP4 yet. Measure both inputs with the actual harness signals before
+it does.
+
+D27, D28 and D31 protect the harness inputs at J50 pins 35, 21 and 36.
+D31 sits beside the pin 36 stage, at the end of a track about 100 mm long
+from the connector.
 The bidirectional CA part can be fitted in either orientation, irrespective of
-the K marking on the standard axial footprint. Its working standoff voltage is 28.2 V. The maximum
+the K marking on the standard axial footprint. Its working standoff voltage is 28 V. The maximum
 clamping voltage is 45.7 V at 13.1 A for a 10/1000 µs surge. The previous SD05C-01F had a 5 V standoff.
 See the [P6KE33CA data sheet](https://www.st.com/resource/en/datasheet/p6ke33ca.pdf).
 

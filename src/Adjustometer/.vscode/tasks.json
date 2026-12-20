@@ -446,16 +446,13 @@
       "label": "Project: Configure Git hooks",
       "detail": "Auto-run on folder open - set core.hooksPath to repo .githooks",
       "type": "process",
-      "command": "python3",
+      "command": "cmake",
       "windows": {
-        "command": "py",
-        "args": [
-          "-3",
-          "${workspaceFolder}/../../scripts/configure_git_hooks.py"
-        ]
+        "command": "cmake"
       },
       "args": [
-        "${workspaceFolder}/../../scripts/configure_git_hooks.py"
+        "-P",
+        "${workspaceFolder}/../../scripts/configure_git_hooks.cmake"
       ],
       "runOptions": {
         "runOn": "folderOpen"

@@ -161,7 +161,7 @@
   "A/B comparison": "Porównanie A/B",
   "Steps: ": "Skoki: ",
   "position as % of step": "położenie w % skoku",
-  "The iteration's report.md records the gate verdict.": "Strona pokazuje liczby; werdykt bramki wydaje report.md iteracji (AGENTS.md §12).",
+  "The iteration's report.md records the gate verdict.": "Werdykt bramki zapisuje report.md iteracji.",
   "Overlaid steps, aligned to the step start": "Skoki nałożone, wyrównane do chwili skoku",
   "No matching steps (top/topzero tests) in both runs.": "Brak wspólnych skoków (testy top/topzero) w obu przebiegach.",
   "% of step": "% skoku",

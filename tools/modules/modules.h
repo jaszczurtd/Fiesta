@@ -37,6 +37,7 @@ void fm_json(fm_context *c, jb_string_t *out, const char *text);
 void fm_literal(fm_context *c, jb_string_t *out, const char *text);
 void fm_format(fm_context *c, jb_string_t *out, fm_value value);
 int fm_firmware(int argc, char **argv);
+int fm_cpd_scopes(const char *root);
 hal_status_t fm_parse_json(jb_json_span_t input, jb_json_tree_t **tree);
 void fm_read(fm_context *c, const char *path, jb_json_tree_t **tree);
 fm_value fm_root(const jb_json_tree_t *tree);
