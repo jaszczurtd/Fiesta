@@ -7,5 +7,6 @@ foreach(check gate pmd)
             "-DFIESTA_JH=${FIESTA_JH}"
             "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/test_cpd_${check}"
             "-DCHECK=${check}" -P "${CMAKE_CURRENT_LIST_DIR}/test_cpd_gate.cmake")
+    set_tests_properties(test_cpd_${check} PROPERTIES LABELS "test_cpd_gate")
 endforeach()
 set_tests_properties(test_cpd_pmd PROPERTIES SKIP_REGULAR_EXPRESSION "Skipping PMD fixture:")

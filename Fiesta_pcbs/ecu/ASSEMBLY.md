@@ -5,15 +5,14 @@
 Open `ECU/ECU.kicad_pro` in KiCad 9. The project contains the ECU schematic and
 its two-layer PCB for the Ford EEC-V housing. Relative library paths include
 the shared Adjustometer module library. The current [parts list](ECU/ECU-bom.csv)
-and [placement table](ECU/ECU-assembly.csv) cover 139 schematic components.
+and [placement table](ECU/ECU-assembly.csv) cover 127 schematic components.
 The board also carries seven plated chassis contacts.
 
 The [schematic preview](ECU/ECU.pdf), [top view](ECU/ECU-top.png),
 [bottom view](ECU/ECU-bottom.png), [angled view](ECU/ECU-3d.png),
 [assembly drawing](ECU/ECU-assembly.pdf), [copper plots](ECU/ECU-copper.pdf)
-and local fabrication ZIP belong to earlier revisions.
-Use the current KiCad project for the revised hole positions, component
-placement and fabrication plots.
+and the local fabrication ZIP (`ECU/ECU-fabrication.zip`) show revision
+v3.2-PCB3. Re-export all of them after any PCB change.
 
 The [mechanical baseline](baselines/README.md) preserves the layout accepted by
 the owner. The full PCB retains its outline, Ford connector, six chassis GND
@@ -28,7 +27,7 @@ symbols are net labels tied to J50. J42 is a separate two-pin GPIO header
 for the existing extension signals; it is not a VP37 connector.
 Pins 67 and 69 share `EECV_69`, Q20 drain and D25 anode 3. Both harness contacts
 must connect to the same VP37 coil terminal to share current. Pin 68 remains
-a separate output. The connector has 45 connected contacts and 59 NC contacts.
+a separate output. The connector has 44 connected contacts and 60 NC contacts.
 
 The [previous mechanical drawing](ECU-mechanical-fit.pdf) shows the CAN module
 and power resistor dimensions at 1:1. Plot the current PCB at actual size
@@ -38,19 +37,16 @@ for a housing fit check with the revised U8 position and chassis holes.
 
 | Parts | Mounting |
 | --- | --- |
-| R2-R42, R50-R52, R55-R57 | 0805 SMD |
+| R2-R38, R50-R52, R55-R57 | 0805 SMD |
 | Non-polarized capacitors | 0805 SMD |
 | Polarized capacitors | Radial THT, 25 V; 1/10 µF: Ø5 mm, pitch 2 mm; 100 µF: Ø6.3 mm, pitch 2.5 mm; 2200 µF: Ø16 mm, pitch 7.5 mm |
 | U6 CD4051B | SOIC-16, 3.9 × 9.9 mm, 1.27 mm pitch |
 | U1/U2 TC4427 | DIP-8, 7.62 mm row spacing; non-inverting |
 | Q3, Q5-Q12 2N6037 | TO-126-3, vertical; pins 1=E, 2=C, 3=B |
-| Q1 2N7000, Q2 BC307 | TO-92 inline, 1.27 mm pitch; Q1 pins 1=S, 2=G, 3=D; Q2 pins 1=C, 2=B, 3=E |
 | U3 L7805 | TO-220-3, vertical |
-| D27 P6KE33CA | Bidirectional TVS, horizontal DO-15, 10.16 mm pitch, 1.20 mm finished holes |
-| D28/D31 P6KE33CA | Bidirectional TVS, DO-15 THT, vertical; 2.54 mm pitch, 1.20 mm finished holes |
+| D15/D28 P6KE33CA | Bidirectional TVS, DO-15 THT, vertical; 2.54 mm pitch, 1.20 mm finished holes |
 | D32/D38 NUP2105L | Dual-line CAN TVS, SOT-23; D32 on the bottom, D38 on the top under U8 |
-| D19/D30 BAT48RL | DO-35 THT, vertical, cathode up; 2.54 mm pitch, 0.80 mm finished holes |
-| D29 BAT48RL | DO-35 THT, vertical, anode up; 2.54 mm pitch, 0.80 mm finished holes |
+| D19 BAT48RL | DO-35 THT, vertical, cathode up; 2.54 mm pitch, 0.80 mm finished holes |
 | D26 1N4003 | DO-41 THT, vertical, cathode up; 2.54 mm pitch, 1.10 mm finished holes |
 | U10 AT24C256 | SOIC-8, 3.9 × 4.9 mm, 1.27 mm pitch |
 | D37 1N4728A, 3.3 V | DO-41 THT, vertical, cathode up; 2.54 mm pitch, 1.10 mm finished holes |
@@ -60,14 +56,10 @@ for a housing fit check with the revised U8 position and chassis holes.
 | F1, 10 A | External harness fuse shown as a wiring callout; no PCB footprint |
 | J32 OBD-II | External socket; excluded from PCB and PCB BOM |
 | U7/U8 MCP2515 + TJA1050 | Plug-in modules, components up; headers fitted underneath |
+| U11 G80 needle lift module | Module board 38 × 46 mm, components up; soldered goldpins |
 | R1, 0.22 Ω / 50 W | Aluminium body screwed to PCB; solder lugs connected by wires |
 
 R23-R30 replace the eight 1 kΩ branches of the former RN1 bussed resistor array.
-
-D29 and D30 carry no K mark on the silkscreen. Their cathode is pad 1, the
-rounded square one. Both bodies stand in the circles nearer the board edge.
-The TO-92 inline pads leave a 0.22 mm gap. A project DRC rule accepts it for
-Q1 and Q2 only, and their solder mask openings match the pads.
 
 U6 retains the existing schematic pin positions in a project symbol. Replacing it
 with a stock 4051 symbol without checking pin positions can detach wires.
@@ -98,28 +90,22 @@ R33 (10 Ω) feeds A1 ADC_VREF from U4. R34 (47 kΩ), R35 (10 kΩ) and C12
 pin 41 input to ground. R14 is 470 Ω, matching the physical fuel level circuit.
 Firmware adaptation follows manufacture of the new PCB.
 
-GP4 takes two injector inputs. J50 pin 35 (`INJECTOR`) pulls GP4 low through
-D20, and D15/D18 clamp GP4 to 3.3 V and ground. J50 pin 36 (`INJECTOR-INV`) has
-its own stage at the right board edge. R40 (4.7 kΩ) biases the pin from the 5 V
-rail, and D29/D30 clamp it to 5 V and ground. While the pin stays below about
-4.4 V (0.6 V under the 5 V rail), PNP transistor Q2 (BC307) conducts through
-R41 (10 kΩ), with R42 (4.7 kΩ) as its collector load. C28 (1 µF) and R39 (330 Ω)
-pass the rising collector edge to the gate of Q1 (2N7000), and R38 (10 kΩ)
-discharges the gate. Q1 then pulls GP4 low for a single pulse. R37 (3.3 kΩ)
-pulls GP4 up to 3.3 V.
+GP4 reads the G80 needle lift sensor. J50 pin 78 (`EECV_78`, `INJECTOR` on the
+schematic) goes to pin 6 (IN78) of U11, the G80 needle lift module, and U11
+pin 5 drives GP4. R37 (3.3 kΩ) pulls GP4 up to 3.3 V, so the module output must
+stay within 3.3 V logic, for example as an open-collector stage. U11 also gets
+12 V after D2, 5 V, 3.3 V and GND. The module circuit is still to be designed in
+the [`G80_module`](../G80_module/) project, and the firmware does not read GP4
+yet. Measure the sensor signal with the actual harness before it does.
 
-GP4 therefore falls when pin 36 drops below the threshold. By calculation the
-pulse lasts about 5-18 ms, depending on the Q1 gate threshold. While the pin
-stays above the threshold, C28 discharges with a time constant of about 15 ms.
-A shorter interval shortens the next pulse or suppresses it. The firmware does
-not read GP4 yet. Measure both inputs with the actual harness signals before
-it does.
+J50 pin 21 (`HALL`) reaches GP7 through D19 (BAT48RL). R38 (3.3 kΩ) pulls GP7
+up to 3.3 V, the sensor pulls it low through D19, and D16/D17 clamp GP7 to
+3.3 V and ground.
 
-D27, D28 and D31 protect the harness inputs at J50 pins 35, 21 and 36.
-D31 sits beside the pin 36 stage, at the end of a track about 100 mm long
-from the connector.
-The bidirectional CA part can be fitted in either orientation, irrespective of
-the K marking on the standard axial footprint. Its working standoff voltage is 28 V. The maximum
+D15 and D28 protect the harness inputs at J50 pins 78 and 21. Both stand
+below the connector; D15 sits 13 mm of track from its pin.
+The bidirectional CA part can be fitted in either orientation, so its footprints
+carry no K mark. Its working standoff voltage is 28 V. The maximum
 clamping voltage is 45.7 V at 13.1 A for a 10/1000 µs surge. The previous SD05C-01F had a 5 V standoff.
 See the [P6KE33CA data sheet](https://www.st.com/resource/en/datasheet/p6ke33ca.pdf).
 
@@ -231,8 +217,8 @@ The accepted spring-clip mounting does not add individual TO-220 screw holes.
 
 ## Custom footprints
 
-The project registers `footprints.pretty` as `FiestaFootprints`. U7/U8 and R1
-already reference the new footprints. Their dimensions come from the owner's
+The project registers `footprints.pretty` as `FiestaFootprints`. U7/U8, U11
+and R1 use these footprints. Their dimensions come from the owner's
 measurements, with the assumptions below. Check the printed fit sheet against
 both physical parts before ordering a PCB. It includes a 20 mm scale.
 
@@ -271,6 +257,19 @@ outline and socket bodies in the courtyard; it contains no host-board edge cuts.
 The older `MCP2515_CAN_Module_7P54` footprint has unverified generic geometry
 and a 5.08 mm CAN pad pitch. Do not use it for this J3 connection. It remains
 in the library because other, unreviewed projects still reference it.
+
+### G80 needle lift module
+
+`G80_NeedleLift_Module_38x46mm` reserves a 38.0 × 46.0 mm module board above
+the ECU, components facing up. Soldered goldpins connect it: a 1×6 header with
+2.54 mm pitch in the top-left corner (1 12V, 2 5V, 3 3V3, 4 GND, 5 GP4, 6 IN78)
+and three more GND pins that hold the other corners. In a top view with pin 1
+at (0, 0) and pin 6 at (0, 12.7) mm, the GND pins lie at (33.5, 1.0),
+(33.5, 31.5) and (0, 37.5) mm. Pads are 1.7 mm with 1 mm drills. ECU tracks and
+tented vias run under the module, so its underside must stay flat: trim the
+leads below the goldpin spacer height. The [`G80_module`](../G80_module/)
+project uses the same footprint for its connector J1; the F.Fab rectangle is
+its board outline.
 
 ### Aluminium resistor
 

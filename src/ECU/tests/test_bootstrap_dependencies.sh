@@ -75,21 +75,18 @@ apt-get() {
     fi
 }
 
-python3() {
-    if [[ "$#" -eq 1 && "$1" == '-' ]]; then
-        cat >/dev/null
-        local name
-        local -a missing=()
-        for name in en_US.UTF-8 pl_PL.UTF-8; do
-            [[ " $fixture_generated " == *" $name "* ]] || missing+=("$name")
-        done
-        printf '%s\n' "${missing[*]}"
-        return 0
-    fi
-    # The configuration edit runs for real, on the fixture only.
-    [[ "$#" -ge 3 && "$1" == '-' && "$2" == "$FIESTA_LOCALE_GEN_CONFIG" &&
-        "$2" == "$fixture_dir"/* ]] || fail "unexpected Python command: $*"
-    command python3 "$@"
+locale() {
+    [[ "$*" == '-a' ]] || fail "unexpected locale lookup: $*"
+    local name
+    for name in $fixture_generated; do
+        printf '%s\n' "${name/.UTF-8/.utf8}"
+    done
+}
+
+tee() {
+    [[ "$#" -eq 2 && "$1" == '--' && "$2" == "$FIESTA_LOCALE_GEN_CONFIG" &&
+        "$2" == "$fixture_dir"/* ]] || fail "unexpected configuration write: $*"
+    command tee "$@"
 }
 
 # What Debian's locale-gen builds: the enabled entries of its configuration.
@@ -125,7 +122,7 @@ sudo() {
         return 0
     fi
     case "$1" in
-        apt-get|locale-gen|python3) "$@" ;;
+        apt-get|locale-gen|tee) "$@" ;;
         *) fail "unmocked privileged command: $1" ;;
     esac
 }

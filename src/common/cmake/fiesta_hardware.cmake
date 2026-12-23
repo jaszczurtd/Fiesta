@@ -1,5 +1,33 @@
 include_guard(GLOBAL)
 
+# Host builds and MISRA both use the assembly selected in the tracked
+# manifest. A missing selection lets HAL choose a single assembly.
+function(fiesta_manifest_assembly output manifest)
+    set(assembly "")
+    if(EXISTS "${manifest}")
+        file(READ "${manifest}" json)
+        string(JSON kind TYPE "${json}")
+        if(NOT kind STREQUAL "OBJECT")
+            message(FATAL_ERROR "${manifest}: expected a project object")
+        endif()
+        string(JSON type ERROR_VARIABLE missing TYPE "${json}" assembly)
+        if(NOT missing)
+            if(NOT type STREQUAL "STRING")
+                message(FATAL_ERROR "${manifest}: expected an assembly name")
+            endif()
+            string(JSON assembly GET "${json}" assembly)
+        endif()
+    endif()
+    set(${output} "${assembly}" PARENT_SCOPE)
+endfunction()
+
+if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
+    cmake_minimum_required(VERSION 3.22)
+    fiesta_manifest_assembly(selected "${FIESTA_MANIFEST}")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E echo "${selected}" COMMAND_ERROR_IS_FATAL ANY)
+    return()
+endif()
+
 # fiesta_hardware_header(<out-var> <module dir> <JaszczurHAL root>)
 #
 # Resolves the assembly of the module's device_tree.json into jh_hardware.h
@@ -17,13 +45,9 @@ function(fiesta_hardware_header OUT_VAR MODULE_DIR HAL_ROOT)
     # apply here.
     set(_fiesta_hw_manifest "${MODULE_DIR}/.vscode/jaszczurhal.project.json")
     set(_fiesta_hw_assembly_args)
-    if(EXISTS "${_fiesta_hw_manifest}")
-        file(READ "${_fiesta_hw_manifest}" _fiesta_hw_manifest_text)
-        string(JSON _fiesta_hw_assembly ERROR_VARIABLE _fiesta_hw_no_assembly
-            GET "${_fiesta_hw_manifest_text}" assembly)
-        if(NOT _fiesta_hw_no_assembly)
-            set(_fiesta_hw_assembly_args ASSEMBLY "${_fiesta_hw_assembly}")
-        endif()
+    fiesta_manifest_assembly(_fiesta_hw_assembly "${_fiesta_hw_manifest}")
+    if(NOT _fiesta_hw_assembly STREQUAL "")
+        set(_fiesta_hw_assembly_args ASSEMBLY "${_fiesta_hw_assembly}")
     endif()
     jh_resolve_hardware_header(_fiesta_hw_header ROOT "${HAL_ROOT}"
         CONFIG_DIR "${MODULE_DIR}" ${_fiesta_hw_assembly_args}

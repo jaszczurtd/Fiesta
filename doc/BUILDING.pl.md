@@ -202,20 +202,25 @@ testów ani buildu CI. Jej zapisane ścieżki obrazów są ignorowane i pomijane
 przy zapisie konfiguracji.
 
 [`modules.json`](../modules.json) zawiera rodzaje modułów, tokeny, testy hostowe
-i wybór modułów CI. `scripts/fiesta_modules.py` wywołuje generator C nagłówka tokenów,
+i wybór modułów CI. `fiesta-modules` generuje nagłówek tokenów,
 tabelę SerialConfiguratora i listy dla skryptów powłoki. Generator VS Code
 czyta ten rejestr, rejestry HAL i montaże. Zachowuje własne taski
 użytkownika i usuwa wygenerowane, których już nie tworzy, np. taski usuniętego wariantu.
 Sprawdź oba z katalogu głównego:
 
 ```bash
-python3 scripts/fiesta_modules.py --check
-python3 scripts/sync_vscode_projects.py --check
+"$(cmake -P scripts/fiesta_tool.cmake)" --repo-root . --check
+cmake -P scripts/sync_vscode_projects.cmake -- --check
 ```
+
+Synchronizator używa `jh ide vscode`. Aby sprawdzić inną kopię HAL, dodaj
+`--jaszczurhal-root ŚCIEŻKA` po `--`. Starsze submoduły, które udostępniają
+tylko generatory w Pythonie, nadal wymagają Pythona 3 do synchronizacji
+VS Code i uruchamiania CPD.
 
 Przed bezpośrednim konfigurowaniem buildu hostowego przez CMake przygotuj narzędzie HAL poleceniem `src/JaszczurHAL/scripts/jh --version` (Windows: `src/JaszczurHAL/scripts/jh.ps1 --version`). CMake sprawdza przygotowany program i generuje nim wczesny nagłówek sprzętu.
 
-Adapter rejestru buduje `tools/modules` w `.build/tools/modules` przez
+CMake buduje `tools/modules` w `.build/tools/modules` przez
 `scripts/fiesta_tool.cmake`. Wymaga CMake 3.22, kompilatora C11/C++17 dla hosta
 i źródeł jhbase z przypiętego HAL. `--check` nie zmienia generowanych plików;
 regeneracja zapisuje LF, pozostawiając aktualne pliki bez zmian. Osobny build

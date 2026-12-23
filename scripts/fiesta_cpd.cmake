@@ -44,19 +44,8 @@ if(option)
 endif()
 file(REAL_PATH "${hal}" hal)
 set(ENV{FIESTA_HAL_ROOT} "${hal}")
-set(jh "${hal}/scripts/jh")
-if(EXISTS "$ENV{JH_EXECUTABLE}" AND IS_DIRECTORY "$ENV{JH_EXECUTABLE_ROOT}")
-    file(REAL_PATH "$ENV{JH_EXECUTABLE_ROOT}" owner)
-    if(owner STREQUAL hal)
-        set(jh "$ENV{JH_EXECUTABLE}")
-    endif()
-endif()
-execute_process(COMMAND "${jh}" --help OUTPUT_VARIABLE help RESULT_VARIABLE rc)
-
-# Older HAL pins provide only the Python CPD runner. Keep their XML reader
-# and PMD lookup together until those pins move to the native scan command.
-if(NOT rc EQUAL 0 OR NOT help MATCHES "jh cpd scan " OR
-   (NOT pmd AND NOT help MATCHES "jh components ensure "))
+# Only submodules predating the native scanner need the old XML reader.
+if(EXISTS "${hal}/scripts/run_cpd.py" AND NOT EXISTS "${hal}/tools/jh/src/jh_cpd_report.c")
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(extra "")
     if(pmd)
@@ -68,17 +57,19 @@ if(NOT rc EQUAL 0 OR NOT help MATCHES "jh cpd scan " OR
     return()
 endif()
 
-set(tool "$ENV{FIESTA_MODULE_TOOL}")
-if(NOT tool)
-    execute_process(COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_LIST_DIR}/fiesta_tool.cmake"
-        OUTPUT_VARIABLE tool OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/fiesta_host_tools.cmake")
+fiesta_jh(jh "${hal}" "${checkout}/.build/tools")
+fiesta_module_tool(tool)
 execute_process(COMMAND "${tool}" cpd-scopes "${repo}" OUTPUT_VARIABLE scopes
     WORKING_DIRECTORY "${repo}" COMMAND_ERROR_IS_FATAL ANY)
 if(NOT pmd)
-    execute_process(COMMAND "${jh}" components ensure --root "${hal}" --name pmd --check --json
-        OUTPUT_VARIABLE managed COMMAND_ERROR_IS_FATAL ANY)
-    string(JSON pmd GET "${managed}" path)
+    # HAL resolves and verifies either the shared installer cache or the
+    # private archive layout selected with JH_WITH_INSTALLER=OFF.
+    set(ENV{JH_EXECUTABLE} "${jh}")
+    set(ENV{JH_EXECUTABLE_ROOT} "${hal}")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -P "${hal}/scripts/jh_components.cmake"
+        -- tool-path pmd OUTPUT_VARIABLE pmd OUTPUT_STRIP_TRAILING_WHITESPACE
+        COMMAND_ERROR_IS_FATAL ANY)
 endif()
 if(NOT EXISTS "${pmd}" OR IS_DIRECTORY "${pmd}")
     message(FATAL_ERROR "PMD executable is missing: ${pmd}")

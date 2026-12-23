@@ -12,6 +12,22 @@ static hal_status_t capture(void *user, jb_process_stream_t stream,
     return HAL_EOVERFLOW;
   return jb_string_append(out, (const char *)data, length);
 }
+void fm_command(fm_context *c, const char *path, const char *const *args,
+                const char *cwd, jb_string_t output[2]) {
+  const jb_process_options_t options = {.executable = path,
+                                        .arguments = args,
+                                        .working_directory = cwd,
+                                        .timeout_ms = 60000,
+                                        .output = capture,
+                                        .context = output};
+  jb_process_result_t result = {0};
+  if (c->status == HAL_OK)
+    fm_status(c, jb_process_run(&options, &result));
+  if (c->status == HAL_OK &&
+      (!result.exited || result.exit_code != 0 || result.term_signal != 0))
+    fm_error(c, "%s failed (exit %u): %s", path, (unsigned)result.exit_code,
+             jb_string_data(&output[1]));
+}
 void fm_shared_files(fm_context *c, const char *root, const char *set,
                      jb_string_t *out) {
   if (c->status != HAL_OK)
@@ -35,19 +51,7 @@ void fm_shared_files(fm_context *c, const char *root, const char *set,
       "-DFIESTA_SHARED_QUERY=files", jb_string_data(&directory),
       jb_string_data(&name),         "-P",
       FIESTA_SHARED_READER,          NULL};
-  const jb_process_options_t options = {.executable = FIESTA_CMAKE_COMMAND,
-                                        .arguments = args,
-                                        .working_directory =
-                                            jb_string_data(&cwd),
-                                        .timeout_ms = 60000,
-                                        .output = capture,
-                                        .context = output};
-  jb_process_result_t result = {0};
-  if (c->status == HAL_OK)
-    fm_status(c, jb_process_run(&options, &result));
-  if (c->status == HAL_OK &&
-      (!result.exited || result.exit_code != 0 || result.term_signal != 0))
-    fm_error(c, "%s", jb_string_data(&output[1]));
+  fm_command(c, FIESTA_CMAKE_COMMAND, args, jb_string_data(&cwd), output);
   /* CMake emits platform newlines; the tool's text protocol uses LF. */
   for (size_t i = 0; c->status == HAL_OK && i < jb_string_size(&output[0]);
        ++i) {

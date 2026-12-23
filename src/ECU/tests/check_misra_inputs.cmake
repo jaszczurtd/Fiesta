@@ -41,6 +41,40 @@ if(NOT findings STREQUAL "adj.c:1:1: style: fixture finding [misra-c2012-15.5]\n
     message(FATAL_ERROR "Unexpected selected-module findings: ${findings}")
 endif()
 
+# The scan uses the tracked assembly without invoking a Python JSON reader.
+# A project without a selection lets HAL resolve its only assembly.
+get_filename_component(source "${MISRA_SCRIPT}" DIRECTORY)
+file(MAKE_DIRECTORY "${ecu}/.vscode" "${root}/src/JaszczurHAL/scripts")
+configure_file("${source}/../../common/cmake/fiesta_hardware.cmake"
+    "${root}/src/common/cmake/fiesta_hardware.cmake" COPYONLY)
+file(WRITE "${ecu}/device_tree.json" "{}")
+set(resolver "${root}/src/JaszczurHAL/scripts/jh")
+file(WRITE "${resolver}" [=[#!/usr/bin/env bash
+set -eu
+[[ "$1" == hardware && "$2" == resolve ]]
+assembly=''
+while [[ $# -gt 0 ]]; do
+    if [[ "$1" == --assembly ]]; then assembly=$2; fi
+    shift
+done
+[[ "$assembly" == "$EXPECTED_ASSEMBLY" ]]
+]=])
+execute_process(COMMAND chmod +x "${resolver}" RESULT_VARIABLE status)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "Cannot prepare the mock hardware resolver")
+endif()
+set(manifest "${ecu}/.vscode/jaszczurhal.project.json")
+set(ENV{EXPECTED_ASSEMBLY} "rp2040-plus")
+file(WRITE "${manifest}" [=[{"assembly":"rp2040-plus"}]=])
+scan(0 explicit)
+set(ENV{EXPECTED_ASSEMBLY} "")
+file(WRITE "${manifest}" "{}")
+scan(0 implicit)
+file(WRITE "${manifest}" "{")
+scan(2 malformed)
+file(REMOVE "${manifest}")
+scan(0 no_manifest)
+
 # A missing shared source directory is an input error, never a clean scan.
 file(REMOVE "${root}/src/common/test_runner/runner.c")
 scan(2 missing)

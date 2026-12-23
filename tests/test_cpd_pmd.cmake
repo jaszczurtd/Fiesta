@@ -1,11 +1,11 @@
 find_program(java java)
 setup(A B)
-run(0 "${FIESTA_JH}" --help)
-if(stdout MATCHES "jh cpd scan " AND stdout MATCHES "jh components ensure ")
-    execute_process(COMMAND "${FIESTA_JH}" components ensure --root "${hal}" --name pmd --check --json
-        OUTPUT_VARIABLE managed RESULT_VARIABLE result ERROR_VARIABLE diagnostic)
-    if(result EQUAL 0)
-        string(JSON pmd GET "${managed}" path)
+if(EXISTS "${hal}/scripts/jh_components.cmake")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -P "${hal}/scripts/jh_components.cmake"
+        -- tool-path pmd OUTPUT_VARIABLE pmd OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE result ERROR_VARIABLE diagnostic)
+    if(NOT result STREQUAL "0")
+        set(pmd "")
     endif()
 else()
     file(GLOB_RECURSE pmd LIST_DIRECTORIES false "${hal}/third_party/pmd/pmd")

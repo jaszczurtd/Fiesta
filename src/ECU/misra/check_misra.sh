@@ -220,11 +220,13 @@ if [[ -f "$project_root/device_tree.json" ]]; then
     # Several assemblies: the one the module's manifest selects by default.
     assembly_args=()
     manifest="$project_root/.vscode/jaszczurhal.project.json"
-    if [[ -f "$manifest" ]]; then
-        assembly=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("assembly", ""))' "$manifest")
-        if [[ -n "$assembly" ]]; then
-            assembly_args=(--assembly "$assembly")
-        fi
+    if ! assembly=$(cmake "-DFIESTA_MANIFEST=$manifest" \
+        -P "$script_dir/../../common/cmake/fiesta_hardware.cmake"); then
+        echo "Cannot select the hardware assembly from $manifest." >&2
+        exit 2
+    fi
+    if [[ -n "$assembly" ]]; then
+        assembly_args=(--assembly "$assembly")
     fi
     if ! "$hal_root/scripts/jh" hardware resolve --root "$hal_root" \
         --config-dir "$project_root" "${assembly_args[@]}" --output-root "$hardware_root" \

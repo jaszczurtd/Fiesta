@@ -91,7 +91,7 @@ install_apt() {
 }
 
 # -----------------------------------------------------------------------------
-# 2b. Python 3 (used by helper scripts for .vscode/*.json parsing)
+# 2b. Python 3 (used by the MISRA addon and the Pico SDK)
 # -----------------------------------------------------------------------------
 check_python() {
     if ! command -v python3 >/dev/null 2>&1; then

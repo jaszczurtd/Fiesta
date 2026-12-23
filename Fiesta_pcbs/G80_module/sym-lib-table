@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "Fiesta_Modules")(type "KiCad")(uri "${KIPRJMOD}/../ecu/symbols/Fiesta_Modules.kicad_sym")(options "")(descr "Fiesta ECU module symbols; G80 module connector"))
+)

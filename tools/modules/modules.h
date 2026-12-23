@@ -36,6 +36,14 @@ void fm_printf(fm_context *c, jb_string_t *out, const char *format, ...);
 void fm_json(fm_context *c, jb_string_t *out, const char *text);
 void fm_literal(fm_context *c, jb_string_t *out, const char *text);
 void fm_format(fm_context *c, jb_string_t *out, fm_value value);
+void fm_pretty(fm_context *c, jb_string_t *out, fm_value value,
+               uint32_t indent);
+void fm_command(fm_context *c, const char *path, const char *const *args,
+                const char *cwd, jb_string_t output[2]);
+hal_status_t fm_publish(const char *path, const jb_string_t *text,
+                        bool *changed);
+bool fm_current(fm_context *c, const char *path, const jb_string_t *text);
+int fm_vscode(const char *root, const char *hal, const char *jh, bool check);
 int fm_firmware(int argc, char **argv);
 int fm_cpd_scopes(const char *root);
 hal_status_t fm_parse_json(jb_json_span_t input, jb_json_tree_t **tree);

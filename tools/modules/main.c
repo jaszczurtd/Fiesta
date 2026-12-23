@@ -11,8 +11,8 @@
 #include <sys/types.h>
 #endif
 
-static hal_status_t publish(const char *path, const jb_string_t *text,
-                            bool *changed) {
+hal_status_t fm_publish(const char *path, const jb_string_t *text,
+                        bool *changed) {
 #ifndef _WIN32
   jb_fs_info_t info;
   if (jb_fs_status(path, false, &info) == HAL_ENOENT) {
@@ -28,7 +28,7 @@ static hal_status_t publish(const char *path, const jb_string_t *text,
                               false, changed);
 }
 
-static bool current(fm_context *c, const char *path, const jb_string_t *text) {
+bool fm_current(fm_context *c, const char *path, const jb_string_t *text) {
   jb_file_data_t data = {0};
   hal_status_t s = jb_file_read(path, 16 * 1024 * 1024, &data);
   /* The former Path.read_text() used universal newlines, including CR-only
@@ -66,14 +66,6 @@ static const char *option_value(int argc, char **argv, int *index,
   return argv[++*index];
 }
 static int run(int argc, char **argv) {
-  if (argc > 1 && strcmp(argv[1], "firmware") == 0)
-    return fm_firmware(argc - 2, argv + 2);
-  if (argc > 1 && strcmp(argv[1], "cpd-scopes") == 0) {
-    if (argc == 3)
-      return fm_cpd_scopes(argv[2]);
-    fputs("Usage: fiesta-modules cpd-scopes <absolute repo root>\n", stderr);
-    return 2;
-  }
   bool check = false, json = false;
   const char *root = ".";
   const char *shared = NULL, *extra = NULL, *manifest = NULL;
@@ -153,8 +145,8 @@ static int run(int argc, char **argv) {
       jb_string_t path = {0};
       fm_string(&path);
       fm_printf(&c, &path, "%s/%s", root, fm_outputs[i]);
-      bool same =
-          c.status == HAL_OK && current(&c, jb_string_data(&path), &outputs[i]);
+      bool same = c.status == HAL_OK &&
+                  fm_current(&c, jb_string_data(&path), &outputs[i]);
       if (c.status == HAL_OK && !same) {
         stale = true;
         if (check)
@@ -164,7 +156,7 @@ static int run(int argc, char **argv) {
         else {
           bool changed = false;
           hal_status_t s =
-              publish(jb_string_data(&path), &outputs[i], &changed);
+              fm_publish(jb_string_data(&path), &outputs[i], &changed);
           if (s != HAL_OK)
             fm_error(&c, "cannot write %s (status %d)", jb_string_data(&path),
                      (int)s);
@@ -187,6 +179,24 @@ static int run(int argc, char **argv) {
   jb_string_destroy(&c.error);
   return result;
 }
+
+static int dispatch(int argc, char **argv) {
+  if (argc > 1 && strcmp(argv[1], "firmware") == 0)
+    return fm_firmware(argc - 2, argv + 2);
+  if (argc > 1 && strcmp(argv[1], "vscode") == 0) {
+    if (argc == 5 || (argc == 6 && strcmp(argv[5], "--check") == 0))
+      return fm_vscode(argv[2], argv[3], argv[4], argc == 6);
+    fputs("Usage: fiesta-modules vscode <root> <HAL> <jh> [--check]\n", stderr);
+    return 2;
+  }
+  if (argc > 1 && strcmp(argv[1], "cpd-scopes") == 0) {
+    if (argc == 3)
+      return fm_cpd_scopes(argv[2]);
+    fputs("Usage: fiesta-modules cpd-scopes <absolute repo root>\n", stderr);
+    return 2;
+  }
+  return run(argc, argv);
+}
 #ifdef _WIN32
 int wmain(int argc, wchar_t **wide) {
   char **args = calloc((size_t)argc + 1, sizeof(*args));
@@ -204,7 +214,7 @@ int wmain(int argc, wchar_t **wide) {
     ++converted;
   }
   if (converted == argc && _setmode(_fileno(stdout), _O_BINARY) != -1)
-    result = run(argc, args);
+    result = dispatch(argc, args);
   else
     fputs("error: cannot initialize UTF-8 command arguments or output\n",
           stderr);
@@ -214,5 +224,5 @@ int wmain(int argc, wchar_t **wide) {
   return result;
 }
 #else
-int main(int argc, char **argv) { return run(argc, argv); }
+int main(int argc, char **argv) { return dispatch(argc, argv); }
 #endif

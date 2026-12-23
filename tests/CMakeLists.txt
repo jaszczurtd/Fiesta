@@ -14,20 +14,8 @@ set(FIESTA_HAL_ROOT "${default_hal}" CACHE PATH "HAL checkout used by the host t
 file(REAL_PATH "${FIESTA_HAL_ROOT}" FIESTA_HAL_ROOT)
 set(ENV{FIESTA_HAL_ROOT} "${FIESTA_HAL_ROOT}")
 
-# The binary and the sources that define its contracts must belong together.
-if(EXISTS "$ENV{JH_EXECUTABLE}" AND IS_DIRECTORY "$ENV{JH_EXECUTABLE_ROOT}")
-    file(REAL_PATH "$ENV{JH_EXECUTABLE_ROOT}" owner)
-    if(owner STREQUAL FIESTA_HAL_ROOT)
-        set(FIESTA_JH "$ENV{JH_EXECUTABLE}")
-    endif()
-endif()
-if(NOT FIESTA_JH)
-    set(result "${CMAKE_CURRENT_BINARY_DIR}/jh-path.txt")
-    execute_process(COMMAND "${CMAKE_COMMAND}" "-DJH_ROOT=${FIESTA_HAL_ROOT}"
-        "-DJH_RESULT_FILE=${result}" -P "${FIESTA_HAL_ROOT}/scripts/jh_bootstrap.cmake"
-        COMMAND_ERROR_IS_FATAL ANY)
-    file(STRINGS "${result}" FIESTA_JH LIMIT_COUNT 1 ENCODING UTF-8)
-endif()
+include("${FIESTA_ROOT}/scripts/fiesta_host_tools.cmake")
+fiesta_jh(FIESTA_JH "${FIESTA_HAL_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}")
 set(ENV{JH_EXECUTABLE} "${FIESTA_JH}")
 set(ENV{JH_EXECUTABLE_ROOT} "${FIESTA_HAL_ROOT}")
 set(JH_EXECUTABLE "${FIESTA_JH}")

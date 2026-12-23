@@ -1,0 +1,7 @@
+(version 1)
+# J1 is the ECU interface footprint; its courtyard reserves the whole module area on the
+# ECU and so covers the whole module board. Module parts may sit inside it.
+(rule "Module parts inside the J1 courtyard"
+	(constraint courtyard_clearance)
+	(condition "A.Reference == 'J1' || B.Reference == 'J1'")
+	(severity ignore))

@@ -117,57 +117,36 @@ run_dependency_command_as_root() {
 
 # Prints the listed locales the system does not provide.
 missing_test_locales() {
-    python3 - <<PYLOCALE
-import locale
-missing = []
-for name in "$*".split():
-    try:
-        locale.setlocale(locale.LC_ALL, name)
-    except locale.Error:
-        missing.append(name)
-print(" ".join(missing))
-PYLOCALE
+    local installed name key
+    local -a missing=()
+    installed=$(locale -a) || return 1
+    # glibc lists en_US.UTF-8 as en_US.utf8.
+    installed=$'\n'"${installed,,}"$'\n'
+    installed=${installed//-/}
+    for name in "$@"; do
+        key=${name,,}
+        [[ "$installed" == *$'\n'"${key//-/}"$'\n'* ]] || missing+=("$name")
+    done
+    printf '%s\n' "${missing[*]}"
 }
 
-# Enables the listed locales in the locale-gen configuration, when the host
-# has one, as "<locale> <charset>" entries. Uncomments an existing entry or
-# appends a new one; leaves the file untouched when all are enabled.
+# Only the write to locale.gen needs elevated privileges. Run the project
+# script as the caller, including when locale-gen will run under sudo.
 enable_test_locales() {
-    local non_interactive="$1"
+    local non_interactive="$1" prepared joined result=0
     shift
     [[ -f "$FIESTA_LOCALE_GEN_CONFIG" ]] || return 0
-    run_dependency_command_as_root "$non_interactive" python3 - \
-        "$FIESTA_LOCALE_GEN_CONFIG" "$@" <<'PYENABLE'
-import sys
-
-path, names = sys.argv[1], sys.argv[2:]
-with open(path, encoding="utf-8") as stream:
-    lines = stream.read().splitlines()
-
-
-def entry(line):
-    """The (locale, charset) pair of an entry line, commented or not."""
-    fields = line.strip().lstrip("#").split()
-    return tuple(fields) if len(fields) == 2 else None
-
-
-changed = False
-for name in names:
-    wanted = (name, name.partition(".")[2].partition("@")[0])
-    if not wanted[1] or wanted in (
-            entry(line) for line in lines if not line.lstrip().startswith("#")):
-        continue
-    for index, line in enumerate(lines):
-        if line.lstrip().startswith("#") and entry(line) == wanted:
-            lines[index] = " ".join(wanted)
-            break
-    else:
-        lines.append(" ".join(wanted))
-    changed = True
-if changed:
-    with open(path, "w", encoding="utf-8") as stream:
-        stream.write("\n".join(lines) + "\n")
-PYENABLE
+    prepared=$(mktemp) || return 1
+    # Keep the caller's EXIT trap intact, including in the bootstrap tests.
+    printf -v joined '%s;' "$@"
+    cmake "-Dconfig=$FIESTA_LOCALE_GEN_CONFIG" "-Doutput=$prepared" "-Dlocales=${joined%;}" \
+        -P "$FIESTA_LISTS_DIR/fiesta_locales.cmake" || result=$?
+    if [[ $result == 0 && -s "$prepared" ]]; then
+        run_dependency_command_as_root "$non_interactive" tee -- "$FIESTA_LOCALE_GEN_CONFIG" \
+            < "$prepared" >/dev/null || result=$?
+    fi
+    rm -f -- "$prepared" || return 1
+    return "$result"
 }
 
 ensure_test_locales() {
@@ -178,7 +157,7 @@ ensure_test_locales() {
         dependency_error "No test locales in $FIESTA_TEST_LOCALES_FILE"
         return 1
     fi
-    missing=$(missing_test_locales "${locales[@]}")
+    missing=$(missing_test_locales "${locales[@]}") || return 1
     if [[ -z "$missing" ]]; then
         return 0
     fi
@@ -192,7 +171,7 @@ ensure_test_locales() {
     fi
     run_dependency_command_as_root "$non_interactive" locale-gen "${locales[@]}" || return 1
     # Some locale-gen versions ignore their arguments and still succeed.
-    missing=$(missing_test_locales "${locales[@]}")
+    missing=$(missing_test_locales "${locales[@]}") || return 1
     if [[ -n "$missing" ]]; then
         dependency_error "locale-gen did not provide the GUI test locales: $missing"
         return 1

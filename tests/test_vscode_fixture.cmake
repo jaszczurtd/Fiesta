@@ -10,7 +10,7 @@ function(run)
 endfunction()
 
 function(sync)
-    run("${PYTHON}" scripts/sync_vscode_projects.py ${ARGV})
+    run("${CMAKE_COMMAND}" -P scripts/sync_vscode_projects.cmake -- ${ARGV})
 endfunction()
 
 if(CHECK MATCHES "^stage_")

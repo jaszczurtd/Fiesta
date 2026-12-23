@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 file(REAL_PATH "${CMAKE_CURRENT_LIST_DIR}/.." root)
-set(hal "${root}/src/JaszczurHAL")
+file(REAL_PATH "${root}/src/JaszczurHAL" hal)
 if(NOT "$ENV{JASZCZURHAL_ROOT}" STREQUAL "")
     file(REAL_PATH "$ENV{JASZCZURHAL_ROOT}" hal)
 endif()
@@ -9,12 +9,9 @@ if(NOT IS_DIRECTORY "${hooks}")
     message(FATAL_ERROR "Missing hooks directory: ${hooks}")
 endif()
 if(EXISTS "${hal}/tools/jh/src/jh_hook_text.c")
-    if(WIN32)
-        set(launcher powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${hal}/scripts/jh.ps1")
-    else()
-        set(launcher "${hal}/scripts/jh")
-    endif()
-    execute_process(COMMAND ${launcher} repository install-hooks --root "${root}" --absolute
+    include("${CMAKE_CURRENT_LIST_DIR}/fiesta_host_tools.cmake")
+    fiesta_jh(jh "${hal}" "${root}/.build/tools")
+    execute_process(COMMAND "${jh}" repository install-hooks --root "${root}" --absolute
         COMMAND_ERROR_IS_FATAL ANY)
 else()
     # Older pinned HAL has no repository install-hooks command.

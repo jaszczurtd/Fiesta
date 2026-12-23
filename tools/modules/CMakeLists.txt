@@ -25,7 +25,7 @@ add_library(fiesta_firmware_commands STATIC firmware.c)
 target_link_libraries(fiesta_firmware_commands PUBLIC fiesta_modules_core fiesta_firmware_manifest
     PRIVATE jb::unicode)
 find_program(FIESTA_GIT_COMMAND NAMES git REQUIRED)
-add_executable(fiesta-modules main.c cpd.c)
+add_executable(fiesta-modules main.c cpd.c vscode.c)
 target_compile_definitions(fiesta-modules PRIVATE FIESTA_GIT_COMMAND="${FIESTA_GIT_COMMAND}")
 target_link_libraries(fiesta-modules PRIVATE fiesta_firmware_commands)
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/tool-$<CONFIG>.txt"

@@ -14,21 +14,6 @@ case "${GIT_INDEX_FILE:-}" in
         ;;
 esac
 
-run_python() {
-    # On Windows, python3.exe can be an App Installer alias.
-    if [ "${OS:-}" = Windows_NT ] && command -v py >/dev/null 2>&1; then
-        py -3 "$@"
-    elif command -v python3 >/dev/null 2>&1; then
-        python3 "$@"
-    elif command -v py >/dev/null 2>&1; then
-        py -3 "$@"
-    elif command -v python >/dev/null 2>&1; then
-        python "$@"
-    else
-        hook_error "Python 3 is required to synchronize generated VS Code files."
-    fi
-}
-
 hook_error() {
     printf '[pre-commit] ERROR: %s\n' "$*" >&2
     exit 1
@@ -85,11 +70,13 @@ sync_staged_hal_jhbase() (
         hook_error "JHBASE_DIR must stay inside the managed checkout at $hal_dir."
     if [ ! -e "$jhbase_dir" ]; then
         echo "[pre-commit] Preparing pinned jhbase $jhbase_ref..."
-        if [ -f "$hal_dir/scripts/jh_components.cmake" ]; then
-            cmake -P "$hal_dir/scripts/jh_components.cmake" -- component jhbase --repo-root "$hal_dir"
+        # Old Windows pins require the Python launcher when python3.exe
+        # is the App Installer alias. New pins own the CMake bootstrap.
+        if [[ ! -f "$hal_dir/scripts/jh_components.cmake" && "${OS:-}" = Windows_NT ]] &&
+                command -v py >/dev/null 2>&1; then
+            py -3 "$hal_dir/scripts/component_manager.py" component jhbase --repo-root "$hal_dir"
         else
-            # HAL pins predating the native bootstrap.
-            run_python "$hal_dir/scripts/component_manager.py" component jhbase --repo-root "$hal_dir"
+            bash "$hal_dir/scripts/ensure_jhbase.sh" --repo-root "$hal_dir"
         fi
         exit 0
     fi
@@ -187,6 +174,9 @@ fi
 # Last, so that adding normalized working-tree files cannot replace what it
 # stages: the generated files follow the staged sources.
 echo "[pre-commit] Synchronizing generated VS Code files..."
-run_python scripts/sync_vscode_projects.py --stage
+if [[ -n "$hook_jh" ]]; then
+    export JH_EXECUTABLE="$hook_jh" JH_EXECUTABLE_ROOT="$hal_dir"
+fi
+cmake -P scripts/sync_vscode_projects.cmake -- --stage
 
 echo "[pre-commit] Done."

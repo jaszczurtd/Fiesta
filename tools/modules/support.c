@@ -138,7 +138,11 @@ void fm_literal(fm_context *c, jb_string_t *out, const char *text) {
   jb_string_destroy(&json);
 }
 void fm_format(fm_context *c, jb_string_t *out, fm_value value) {
-  const jb_json_tree_format_t format = {FM_BYTES, 0, false, false};
+  fm_pretty(c, out, value, 0);
+}
+void fm_pretty(fm_context *c, jb_string_t *out, fm_value value,
+               uint32_t indent) {
+  const jb_json_tree_format_t format = {FM_BYTES, indent, false, false};
   size_t bytes = 0;
   if (c->status == HAL_OK)
     fm_status(c,

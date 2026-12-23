@@ -28,8 +28,10 @@ elseif(scenario STREQUAL "locales")
     set(config "${base}/locale.gen")
     set(marker "${base}/root-call")
     file(WRITE "${config}" "# en_US.UTF-8 UTF-8\npl_PL.UTF-8 UTF-8\n")
-    stub("${bin}/python3" [=[[ -e root-call ] && [ ! -e broken ] || echo pl_PL.UTF-8]=])
-    set(ENV{PATH} "${bin}")
+    stub("${bin}/locale" [=[[ "$1" = -a ]
+echo en_US.utf8
+if [ -e root-call ] && [ ! -e broken ]; then echo pl_PL.utf8; fi]=])
+    set(ENV{PATH} "${bin}:$ENV{PATH}")
     set(ENV{FIESTA_LOCALE_GEN_CONFIG} "${config}")
     file(WRITE "${base}/locale.sh" [=[. "$1"
 marker=$2
@@ -43,7 +45,7 @@ ensure_test_locales "$3" 1
         message(FATAL_ERROR "Unexpected locale check: ${stderr}")
     endif()
     run(0 ${cmd} install)
-    check_file("${marker}" "1 python3 - ${config} en_US.UTF-8 pl_PL.UTF-8\n1 locale-gen en_US.UTF-8 pl_PL.UTF-8\n")
+    check_file("${marker}" "1 tee -- ${config}\n1 locale-gen en_US.UTF-8 pl_PL.UTF-8\n")
     file(REMOVE "${marker}")
     file(TOUCH "${base}/broken")
     run(1 ${cmd} install)

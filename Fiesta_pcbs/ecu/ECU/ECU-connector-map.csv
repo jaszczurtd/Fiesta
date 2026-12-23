@@ -33,8 +33,8 @@ Ford pin,Previous schematic references,Net,PCB status
 32,J41,/EECV_32,connected
 33,,unconnected-(J50-Pad33),NC
 34,J31,/EECV_34,connected
-35,J13,/EECV_35,connected
-36,,/EECV_36,connected
+35,J13,unconnected-(J50-Pad35),NC
+36,,unconnected-(J50-Pad36),NC
 37,,unconnected-(J50-Pad37),NC
 38,,unconnected-(J50-Pad38),NC
 39,J8,/EECV_39,connected
@@ -76,7 +76,7 @@ Ford pin,Previous schematic references,Net,PCB status
 75,,unconnected-(J50-Pad75),NC
 76,J48,GND,connected
 77,J49,GND,connected
-78,,unconnected-(J50-Pad78),NC
+78,,/EECV_78,connected
 79,,/EECV_79,connected
 80,J6,/EECV_80,connected
 81,J16,/EECV_81,connected

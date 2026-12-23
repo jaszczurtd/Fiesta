@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "FiestaFootprints")(type "KiCad")(uri "${KIPRJMOD}/../ecu/footprints.pretty")(options "")(descr "Fiesta ECU module footprints; G80 module interface"))
+)
