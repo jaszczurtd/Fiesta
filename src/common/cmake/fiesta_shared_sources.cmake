@@ -39,8 +39,8 @@ function(fiesta_shared_sources output root name)
     set(${output} "${sources}" PARENT_SCOPE)
 endfunction()
 
-# The Python registry delegates this part of the migration to CMake. Output
-# contains only newline-separated results; diagnostics go to stderr.
+# The C registry tool in tools/modules reads the lists through this query.
+# Output contains only newline-separated results; diagnostics go to stderr.
 if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
     if(FIESTA_SHARED_QUERY STREQUAL "sets")
         set(result "${FIESTA_SHARED_SOURCE_SETS}")

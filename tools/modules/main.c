@@ -150,8 +150,7 @@ static int run(int argc, char **argv) {
       if (c.status == HAL_OK && !same) {
         stale = true;
         if (check)
-          fprintf(stderr,
-                  "error: %s is out of date; run scripts/fiesta_modules.py\n",
+          fprintf(stderr, "error: %s is out of date; run fiesta-modules\n",
                   fm_outputs[i]);
         else {
           bool changed = false;

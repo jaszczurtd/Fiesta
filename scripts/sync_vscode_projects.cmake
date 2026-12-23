@@ -42,17 +42,6 @@ endif()
 file(REAL_PATH "${hal}" hal)
 set(ENV{FIESTA_HAL_ROOT} "${hal}")
 
-# Only older submodules provide their template API exclusively in Python.
-if(EXISTS "${hal}/scripts/vscode_task_config.py" AND NOT EXISTS "${hal}/tools/jh/src/jh_ide_tasks.c")
-    if(DEFINED ENV{FIESTA_LEGACY_PYTHON} AND NOT "$ENV{FIESTA_LEGACY_PYTHON}" STREQUAL "")
-        set(Python3_EXECUTABLE "$ENV{FIESTA_LEGACY_PYTHON}")
-    endif()
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/sync_vscode_projects.py"
-        --jaszczurhal-root "${hal}" ${mode} COMMAND_ERROR_IS_FATAL ANY)
-    return()
-endif()
-
 include("${CMAKE_CURRENT_LIST_DIR}/fiesta_host_tools.cmake")
 fiesta_jh(jh "${hal}" "${root}/.build/tools")
 fiesta_module_tool(tool)

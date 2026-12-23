@@ -44,19 +44,6 @@ if(option)
 endif()
 file(REAL_PATH "${hal}" hal)
 set(ENV{FIESTA_HAL_ROOT} "${hal}")
-# Only submodules predating the native scanner need the old XML reader.
-if(EXISTS "${hal}/scripts/run_cpd.py" AND NOT EXISTS "${hal}/tools/jh/src/jh_cpd_report.c")
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    set(extra "")
-    if(pmd)
-        set(extra --pmd "${pmd}")
-    endif()
-    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/fiesta_cpd.py"
-        --repo-root "${repo}" --jaszczurhal-root "${hal}" --output-dir "${output}" ${extra}
-        COMMAND_ERROR_IS_FATAL ANY)
-    return()
-endif()
-
 include("${CMAKE_CURRENT_LIST_DIR}/fiesta_host_tools.cmake")
 fiesta_jh(jh "${hal}" "${checkout}/.build/tools")
 fiesta_module_tool(tool)
@@ -86,8 +73,8 @@ function(report_groups report count)
         string(JSON tokens GET "${group}" tokens)
         string(JSON n LENGTH "${group}" occurrences)
         math(EXPR end "${n} - 1")
-        # Match Python's (-tokens, ((path, line), ...)) order. Hex keeps
-        # arbitrary filenames out of CMake lists without changing byte order.
+        # Larger groups first, then by the paths and lines of the places. Hex
+        # keeps arbitrary filenames out of CMake lists without changing byte order.
         math(EXPR key "8589934591 - ${tokens}")
         set(places "")
         foreach(i RANGE 0 ${end})

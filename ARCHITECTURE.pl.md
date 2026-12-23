@@ -82,8 +82,7 @@ dla skryptów powłoki. Korzystają z nich generator VS Code, `runalltests.sh`,
 `runmefirst.sh`, bootstrap i konfigurator. Indeks pozycji konfiguratora jest
 jawny, ponieważ wiąże zapisane ścieżki obrazów z modułem. Listy w workflow CI
 są zapisane bezpośrednio, a test porównuje je z rejestrem.
-[`scripts/fiesta_modules.py`](scripts/fiesta_modules.py) udostępnia jego wynik JSON
-narzędziom Pythona. Rejestr korzysta z jhbase przypiętego HAL, a listy wspólnych
+Rejestr korzysta z jhbase przypiętego HAL, a listy wspólnych
 źródeł nadal czyta `src/common/cmake/fiesta_shared_sources.cmake`. Narzędzie C
 ustawia też `JH_EXTRA_SOURCES` i usuwa ten wpis, gdy moduł przestaje korzystać
 ze wspólnych źródeł.

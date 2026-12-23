@@ -1,20 +1,16 @@
 cmake_minimum_required(VERSION 3.22)
 if(NOT CMAKE_SCRIPT_MODE_FILE)
-    if(EXISTS "${FIESTA_HAL_ROOT}/scripts/vscode_task_config.py" AND
-       NOT EXISTS "${FIESTA_HAL_ROOT}/tools/jh/src/jh_ide_tasks.c")
-        find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    endif()
     foreach(check projects stale stage_clean stage_unstaged stage_sources stage_hook)
         add_test(NAME test_vscode_${check}
             COMMAND "${CMAKE_COMMAND}" "-DROOT=${FIESTA_ROOT}" "-DHAL=${FIESTA_HAL_ROOT}"
                 "-DJH=${FIESTA_JH}" "-DTOOL=${FIESTA_MODULE_TOOL}"
-                "-DPYTHON=${Python3_EXECUTABLE}" "-DCHECK=${check}"
+                "-DCHECK=${check}"
                 "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/test_vscode_${check}"
                 -P "${CMAKE_CURRENT_LIST_FILE}")
         set_tests_properties(test_vscode_${check} PROPERTIES LABELS "test_windows_vscode_projects")
     endforeach()
     set_tests_properties(test_vscode_stage_hook PROPERTIES
-        SKIP_REGULAR_EXPRESSION "The hook requires Bash|Legacy hook requires Perl")
+        SKIP_REGULAR_EXPRESSION "The hook requires Bash")
     return()
 endif()
 
@@ -28,10 +24,6 @@ set(ENV{JH_EXECUTABLE} "${JH}")
 set(ENV{JH_EXECUTABLE_ROOT} "${HAL}")
 set(ENV{FIESTA_MODULE_TOOL} "${TOOL}")
 set(ENV{FIESTA_HAL_ROOT} "${HAL}")
-if(PYTHON)
-    set(ENV{FIESTA_LEGACY_PYTHON} "${PYTHON}")
-    set(ENV{PYTHONDONTWRITEBYTECODE} 1)
-endif()
 unset(ENV{JASZCZURHAL_ROOT})
 
 # Copy generator inputs, including untracked files during migrations, but
@@ -46,11 +38,6 @@ execute_process(COMMAND git -c core.quotepath=false ls-files --cached --others
 string(REPLACE ";" "\\;" paths "${paths}")
 string(REPLACE "\n" ";" paths "${paths}")
 foreach(path IN LISTS paths)
-    # A modern checkout must work without the legacy synchronizer or its
-    # Python imports, even when the developer still has Python on PATH.
-    if(EXISTS "${HAL}/tools/jh/src/jh_ide_tasks.c" AND path MATCHES "^scripts/.*[.]py$")
-        continue()
-    endif()
     if(EXISTS "${ROOT}/${path}" AND NOT IS_DIRECTORY "${ROOT}/${path}")
         get_filename_component(parent "${repo}/${path}" DIRECTORY)
         file(MAKE_DIRECTORY "${parent}")

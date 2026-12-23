@@ -1,14 +1,10 @@
 find_program(java java)
 setup(A B)
-if(EXISTS "${hal}/scripts/jh_components.cmake")
-    execute_process(COMMAND "${CMAKE_COMMAND}" -P "${hal}/scripts/jh_components.cmake"
-        -- tool-path pmd OUTPUT_VARIABLE pmd OUTPUT_STRIP_TRAILING_WHITESPACE
-        RESULT_VARIABLE result ERROR_VARIABLE diagnostic)
-    if(NOT result STREQUAL "0")
-        set(pmd "")
-    endif()
-else()
-    file(GLOB_RECURSE pmd LIST_DIRECTORIES false "${hal}/third_party/pmd/pmd")
+execute_process(COMMAND "${CMAKE_COMMAND}" -P "${hal}/scripts/jh_components.cmake"
+    -- tool-path pmd OUTPUT_VARIABLE pmd OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE result ERROR_VARIABLE diagnostic)
+if(NOT result STREQUAL "0")
+    set(pmd "")
 endif()
 if(NOT java OR NOT EXISTS "${pmd}")
     message(STATUS "Skipping PMD fixture: pinned PMD or Java is not installed. ${diagnostic}")

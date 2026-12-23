@@ -214,9 +214,7 @@ cmake -P scripts/sync_vscode_projects.cmake -- --check
 ```
 
 Synchronizator używa `jh ide vscode`. Aby sprawdzić inną kopię HAL, dodaj
-`--jaszczurhal-root ŚCIEŻKA` po `--`. Starsze submoduły, które udostępniają
-tylko generatory w Pythonie, nadal wymagają Pythona 3 do synchronizacji
-VS Code i uruchamiania CPD.
+`--jaszczurhal-root ŚCIEŻKA` po `--`.
 
 Przed bezpośrednim konfigurowaniem buildu hostowego przez CMake przygotuj narzędzie HAL poleceniem `src/JaszczurHAL/scripts/jh --version` (Windows: `src/JaszczurHAL/scripts/jh.ps1 --version`). CMake sprawdza przygotowany program i generuje nim wczesny nagłówek sprzętu.
 

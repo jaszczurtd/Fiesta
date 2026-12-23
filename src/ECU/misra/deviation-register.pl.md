@@ -284,5 +284,5 @@ Wyciszenie: `misra-c2012-2.5:*sc_fiesta_module_tokens.h` w obu skanach.
 Advisory, nieużywane makro. Generowany rejestr definiuje `SC_MODULE_TOKEN_*` dla każdego
 modułu z `modules.json`, a firmware używa tylko własnego. Każdy skan widzi więc
 pozostałe tokeny jako nieużywane. Rejestr zachowuje kompletność, ponieważ
-`fiesta_modules.py --check` porównuje go z listą modułów. Bramka 2026-09-30 wykryła
+`fiesta-modules --check` porównuje go z listą modułów. Bramka 2026-09-30 wykryła
 wzrost o 1 po dodaniu `VP37TB`; wyciszenie pliku obowiązuje w obu skanach.

@@ -212,8 +212,7 @@ cmake -P scripts/sync_vscode_projects.cmake -- --check
 ```
 
 The synchronizer uses `jh ide vscode`. To test a different HAL checkout, add
-`--jaszczurhal-root PATH` after `--`. Older submodules that provide only
-the Python generators still require Python 3 for VS Code and CPD.
+`--jaszczurhal-root PATH` after `--`.
 
 Before configuring a host build directly with CMake, prepare the HAL tool with `src/JaszczurHAL/scripts/jh --version` (Windows: `src/JaszczurHAL/scripts/jh.ps1 --version`). CMake verifies the prepared tool and uses it to generate the early hardware header.
 

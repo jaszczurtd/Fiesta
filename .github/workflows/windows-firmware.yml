@@ -40,10 +40,6 @@ jobs:
         shell: powershell
         working-directory: workspace/Fiesta
         run: |
-          if (-not (Test-Path 'src\JaszczurHAL\tools\jh\src\jh_ide_tasks.c')) {
-            $python = (Resolve-Path 'src\JaszczurHAL\.build\windows\venv\Scripts\python.exe').Path
-            $env:Path = "$(Split-Path -Parent $python);$env:Path"
-          }
           cmake -DFIESTA_VSCODE_ONLY=ON -P tests/check_tooling.cmake
           if ($LASTEXITCODE -ne 0) { throw 'Fiesta Windows project tests failed.' }
 

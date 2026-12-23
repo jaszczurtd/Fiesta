@@ -15,9 +15,6 @@ set(hal "$ENV{FIESTA_HAL_ROOT}")
 if(NOT hal)
     set(hal "${CMAKE_CURRENT_LIST_DIR}/../src/JaszczurHAL")
 endif()
-if(Python3_EXECUTABLE)
-    list(APPEND options "-DPython3_EXECUTABLE=${Python3_EXECUTABLE}")
-endif()
 execute_process(COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_LIST_DIR}"
     -B "${FIESTA_TOOLING_BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release "-DFIESTA_HAL_ROOT=${hal}"
     ${options} COMMAND_ERROR_IS_FATAL ANY)

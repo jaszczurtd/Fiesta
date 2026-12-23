@@ -296,5 +296,5 @@ Suppression: `misra-c2012-2.5:*sc_fiesta_module_tokens.h` in both scans.
 Advisory (unused macro). The generated token registry defines one `SC_MODULE_TOKEN_*`
 per module in `modules.json`; each firmware uses only its own token, so every scan sees
 the other modules' tokens as unused. The registry stays complete because
-`fiesta_modules.py --check` verifies it against the module list. Found by the 2026-09-30
+`fiesta-modules --check` verifies it against the module list. Found by the 2026-09-30
 gate as +1 after the `VP37TB` entry; suppressed per file in both scans.

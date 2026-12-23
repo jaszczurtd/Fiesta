@@ -83,8 +83,7 @@ fragment; the VS Code generator, `runalltests.sh`, `runmefirst.sh`, the bootstra
 SerialConfigurator read those instead of keeping their own lists. The SerialConfigurator slot
 index is explicit because the saved flash paths are keyed by it. CI workflow lists stay
 literal, and a test checks them against the registry.
-[`scripts/fiesta_modules.py`](scripts/fiesta_modules.py) adapts its JSON result for the
-Python tools. The registry uses jhbase from the pinned HAL; shared source lists remain in
+The registry uses jhbase from the pinned HAL; shared source lists remain in
 `src/common/cmake/fiesta_shared_sources.cmake`. The C tool also updates
 `JH_EXTRA_SOURCES` and removes that setting when a module no longer uses shared sources.
 

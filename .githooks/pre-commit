@@ -70,14 +70,7 @@ sync_staged_hal_jhbase() (
         hook_error "JHBASE_DIR must stay inside the managed checkout at $hal_dir."
     if [ ! -e "$jhbase_dir" ]; then
         echo "[pre-commit] Preparing pinned jhbase $jhbase_ref..."
-        # Old Windows pins require the Python launcher when python3.exe
-        # is the App Installer alias. New pins own the CMake bootstrap.
-        if [[ ! -f "$hal_dir/scripts/jh_components.cmake" && "${OS:-}" = Windows_NT ]] &&
-                command -v py >/dev/null 2>&1; then
-            py -3 "$hal_dir/scripts/component_manager.py" component jhbase --repo-root "$hal_dir"
-        else
-            bash "$hal_dir/scripts/ensure_jhbase.sh" --repo-root "$hal_dir"
-        fi
+        bash "$hal_dir/scripts/ensure_jhbase.sh" --repo-root "$hal_dir"
         exit 0
     fi
 
@@ -95,47 +88,12 @@ sync_staged_hal_jhbase() (
 
 sync_staged_hal_jhbase
 
-hook_jh=""
 hal_dir=${JASZCZURHAL_ROOT:-$hal_path}
-if [[ -f "$hal_dir/tools/jh/src/jh_hook_text.c" ]]; then
-    hal_dir=$(cd "$hal_dir" && pwd -P)
-    . "$hal_dir/.githooks/jh-native"
-    hook_jh=$(jh_hook_executable "$hal_dir")
-fi
-
-fix_text_file() {
-    file="$1"
-
-    # Skip deleted or non-regular files.
-    [[ -f "$file" && ! -L "$file" ]] || return 0
-
-    # Skip binary files.
-    if ! grep -Iq . "$file"; then
-        return 0
-    fi
-
-    # 1) Normalize CRLF to LF.
-    perl -i -pe 's/\r$//' "$file"
-
-    # 2) Remove trailing horizontal whitespace.
-    sed -i 's/[[:blank:]]\+$//' "$file"
-
-    # 3) Ensure trailing newline at EOF.
-    if [ -s "$file" ] && [ "$(tail -c 1 "$file" | wc -l)" -eq 0 ]; then
-        printf '\n' >> "$file"
-    fi
-
-    # 4) Replace problematic UTF-8 punctuation with ASCII equivalents.
-    # Use byte sequences so this works even when Perl does not decode input
-    # as UTF-8 by default.
-    # NBSP -> space
-    # Left/Right single quote -> '
-    # Left/Right double quote -> "
-    # En dash/Em dash -> -
-    # Right arrow -> ->
-    # Ellipsis -> ...
-    perl -i -pe 's/\xC2\xA0/ /g; s/\xE2\x80[\x98\x99]/\x27/g; s/\xE2\x80[\x9C\x9D]/\x22/g; s/\xE2\x80[\x93\x94]/-/g; s/\xE2\x86\x92/->/g; s/\xE2\x80\xA6/.../g' "$file"
-}
+[[ -f "$hal_dir/.githooks/jh-native" ]] ||
+    hook_error "Missing JaszczurHAL at $hal_dir. Initialize the submodule before committing."
+hal_dir=$(cd "$hal_dir" && pwd -P)
+. "$hal_dir/.githooks/jh-native"
+hook_jh=$(jh_hook_executable "$hal_dir")
 
 format_cpp_file() {
     file="$1"
@@ -157,11 +115,7 @@ if ! git diff --cached --quiet --diff-filter=ACMR; then
     git diff --cached --name-only -z --diff-filter=ACMR | while IFS= read -r -d '' file; do
         [[ "$file" != "$hal_path" ]] || continue
         if git diff --quiet -- "$file"; then
-            if [[ -n "$hook_jh" ]]; then
-                "$hook_jh" repository normalize --file="$file"
-            else
-                fix_text_file "$file"
-            fi
+            "$hook_jh" repository normalize --file="$file"
             format_cpp_file "$file"
             git add -- "$file"
         else
@@ -174,9 +128,7 @@ fi
 # Last, so that adding normalized working-tree files cannot replace what it
 # stages: the generated files follow the staged sources.
 echo "[pre-commit] Synchronizing generated VS Code files..."
-if [[ -n "$hook_jh" ]]; then
-    export JH_EXECUTABLE="$hook_jh" JH_EXECUTABLE_ROOT="$hal_dir"
-fi
+export JH_EXECUTABLE="$hook_jh" JH_EXECUTABLE_ROOT="$hal_dir"
 cmake -P scripts/sync_vscode_projects.cmake -- --stage
 
 echo "[pre-commit] Done."
